@@ -18,6 +18,7 @@ from artists.customer_workspaces import collection_artists
 from catalog.models import PlatformObject, RecordingPlatformMatch
 from provenance.models import AuditEvent, EntityTarget, ReviewCandidate, ReviewItem, SourceRecord, SyncJob, SyncRun
 from provenance.validation import SECRET_KEYS
+from .checkpoints import Progress
 from .http import Budget, CollectionError, ENDPOINT_NAMES, safe_error_code
 from .backends import scraper_backend
 from .providers import PLATFORMS, REUSABLE_ENDPOINTS, SnapshotCache, collect, profile_locator
@@ -166,6 +167,8 @@ def record_metrics(source, obj, endpoint, body, day, *, writer=None):
 
 @transaction.atomic
 def persist(run, row, observed_at):
+    from provenance.leases import fence
+    fence(run.sync_job)
     conn = run.sync_job.connection
     if row.endpoint == "spotify-audio-features":
         from .audio_features import validate_feature_row
@@ -176,6 +179,7 @@ def persist(run, row, observed_at):
         raise CollectionError("invalid_response_shape")
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
     digest = hashlib.sha256(encoded).hexdigest()
+    run._last_hash = digest
     day = observed_at.replace(hour=0, minute=0, second=0, microsecond=0)
     collector = "musicae-rapidapi" if row.endpoint.startswith("spotify-audio-features") else "spotify-web-api" if row.endpoint == "spotify-track" else "omkar"
     scope = {}
@@ -318,6 +322,206 @@ def retry_snapshots(job, now, force, *, fingerprint=None):
     return cache
 
 
+def eligible_job(pk, *, force=False):
+    from portal.querysets import active_rows
+    jobs = active_rows(SyncJob.objects.filter(pk=pk, enabled=True, job_type=JOB_TYPE,
+        connection__artist__in=active_rows(collection_artists()), connection__status="active"))
+    if not force:
+        jobs = jobs.filter(Q(next_run_at__isnull=True) | Q(next_run_at__lte=timezone.now()))
+    job = jobs.select_related("connection__artist", "connection__service", "connection__organization").first()
+    if (not job or not isinstance(job.cursor_json, dict) or (job.cursor_json.get("blocked") and not force)
+            or enrichment_platform(job) not in STREAMING_SERVICES + SOCIAL_SERVICES
+            or job.connection.artist.organization_id != job.connection.organization_id):
+        return None
+    return job
+
+
+def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_limit=300,
+                force=False, progress=None, feature_access=None, queued=False):
+    try:
+        total_budget.check_time()
+    except CollectionError:
+        summary["time_limit_reached"] = True
+        return False
+    budget = Budget(job_request_limit, parent=total_budget, seconds=job_time_limit)
+    from .policy import is_throttled, reserve_attempt
+    lease = job.lease_token
+    job = eligible_job(job.pk, force=force)
+    if job and (job.lease_token != lease or queued != bool(lease)):
+        raise CollectionError("lease_lost")
+    if not job or is_throttled(enrichment_platform(job)):
+        summary["skipped"] += 1
+        return True
+    platform = enrichment_platform(job)
+    if queued:
+        budget.reserve = lambda: reserve_attempt(platform)
+    try:
+        link = job_profile(job)
+    except (CollectionError, ValueError, TypeError, AttributeError):
+        link = None
+    if not link:
+        summary["skipped"] += 1
+        return True
+    started = timezone.now()
+    fingerprint = profile_fingerprint(enrichment_platform(job), link.url)
+    reuse = retry_snapshots(job, started, force, fingerprint=fingerprint)
+    day = started.replace(hour=0, minute=0, second=0, microsecond=0)
+    latest_hashes = {(day, collector, endpoint, external_id): digest for collector, endpoint, external_id, digest in
+        same_day_snapshots(job, started, fingerprint=fingerprint).values_list("collector", "object_type", "external_id", "payload_hash")}
+    backend = scraper_backend(enrichment_platform(job))
+    from provenance.leases import fence
+    with transaction.atomic():
+        fence(job)
+        run = SyncRun.objects.create(sync_job=job, lease_token=lease, status="running", started_at=started, counts_json={"profile_fingerprint": fingerprint, "scraper_backend":backend.mode, "backend_identity":backend.identity, "scraper_revision":backend.revision})
+    run._metric_writer = MetricWriter()
+    run._latest_hashes = latest_hashes
+    checkpoint = Progress(job, fingerprint, started, force=force, queued=queued) if platform in SOCIAL_SERVICES else None
+    outcome = "running"
+    count, incomplete, error, rows_seen = 0, False, "", 0
+    seed_count = None
+    seed_cursor = ""
+    seeds_processed = 0
+    endpoint_errors = {}
+    provider_limits = {}
+    before = budget.used
+    job_started_at = time.monotonic()
+    persist_seconds = 0.0
+    checkpoint_at = time.monotonic()
+
+    def counts():
+        return {"outcome":outcome, "http_retries":budget.retries,
+                "retry_count":job.cursor_json.get("retry_count", 0),
+                "processed":checkpoint.state["processed"] if checkpoint else None,
+                "window":checkpoint.state["window"] if checkpoint else None,
+                "profile_fingerprint": fingerprint, "scraper_backend":backend.mode, "backend_identity":backend.identity, "scraper_revision":backend.revision, "catalog_seed_count":seed_count, "catalog_seed_cursor":seed_cursor, "catalog_seeds_processed":seeds_processed, "snapshots_created": count, "snapshots_reused": reuse.hits,
+                "rows_seen": rows_seen, "requests": budget.used - before,
+                "incomplete": incomplete, "provider_limits": provider_limits.copy(),
+                "catalog_recordings_created": getattr(run, "_catalog_created", 0),
+                "youtube_recordings_matched": getattr(run, "_youtube_matched", 0),
+                "lyrics_candidates_created": getattr(run, "_lyrics_created", 0),
+                "elapsed_seconds": round(time.monotonic() - job_started_at, 3),
+                "persist_seconds": round(persist_seconds, 3),
+                "endpoint_errors": {endpoint: errors.copy() for endpoint, errors in endpoint_errors.items()}}
+
+    def emit(event, endpoint=""):
+        if progress:
+            progress_counts = counts()
+            progress_counts.pop("profile_fingerprint")
+            progress({"event": event, "job_id": str(job.pk), "run_id": str(run.pk),
+                      "platform": enrichment_platform(job), "status": run.status,
+                      "phase": "streaming" if enrichment_platform(job) in STREAMING_SERVICES else "social",
+                      "endpoint": endpoint, "error_code": error, **progress_counts})
+
+    emit("job_started")
+    try:
+        unavailable = set(os.environ.get('ARTIST_SCRAPER_UNAVAILABLE', '').split(','))
+        if enrichment_platform(job).replace('-', '_') in unavailable:
+            raise CollectionError('provider_startup_unavailable')
+        options = {"reuse": reuse}
+        if checkpoint:
+            options["progress"] = checkpoint
+        if enrichment_platform(job) == "spotify-audio-features":
+            options["feature_access"] = feature_access
+            options["reserve_request"] = lambda: reserve_audio_request(job.connection.organization_id)
+        if job.connection.service.slug == "tiktok":
+            from .tiktok_catalog import music_context
+            options["music_ids"], options["is_artist_music"] = music_context(job)
+        if enrichment_platform(job) in {"spotify-audio-features", "musixmatch"}:
+            from .catalog_services import catalog_seeds
+            options["catalog_seeds"] = catalog_seeds(job)
+            seed_count = len(options["catalog_seeds"])
+            prior = SyncRun.objects.filter(sync_job=job,
+                counts_json__profile_fingerprint=fingerprint, counts_json__has_key="catalog_seed_cursor").exclude(
+                    counts_json__catalog_seed_cursor="").exclude(pk=run.pk).order_by("-started_at","-created_at","-pk").first()
+            def marker(seed):
+                return seed["recording_id"] + ":" + seed["external_id"]
+            previous_cursor = prior.counts_json.get("catalog_seed_cursor", "") if prior else ""
+            markers = [marker(seed) for seed in options["catalog_seeds"]]
+            if previous_cursor in markers:
+                offset = markers.index(previous_cursor) + 1
+                options["catalog_seeds"] = options["catalog_seeds"][offset:] + options["catalog_seeds"][:offset]
+                seed_cursor = previous_cursor
+            def seed_finished(seed):
+                nonlocal seed_cursor, seeds_processed
+                seed_cursor = marker(seed)
+                seeds_processed += 1
+                run.counts_json = counts()
+                run.save(update_fields=["counts_json","updated_at"])
+            options["seed_finished"] = seed_finished
+        for row in collect(enrichment_platform(job), link.url, budget, **options):
+            budget.check_time()
+            observed_at = timezone.now()
+            row_day = observed_at.replace(hour=0, minute=0, second=0, microsecond=0)
+            if row_day != day:
+                # A long invocation may cross midnight: old hashes cannot
+                # suppress the next day's evidence or metric observations.
+                run._latest_hashes = None
+            persist_started = time.monotonic()
+            count += persist(run, row, observed_at)
+            if checkpoint:
+                checkpoint.last_hash = run._last_hash
+                checkpoint.errors += int(row.incomplete)
+            persist_seconds += time.monotonic() - persist_started
+            rows_seen += 1
+            incomplete |= row.incomplete
+            if row.limited:
+                provider_limits[row.endpoint] = {"returned": len(row.payload.get("results", [])),
+                                                 "reported_total": row.payload.get("total_count")}
+            if row.incomplete:
+                endpoint = row.endpoint.removesuffix("-unavailable")
+                code = safe_error_code(CollectionError(row.payload.get("error_code", "provider_collection_truncated")))
+                errors = endpoint_errors.setdefault(endpoint, {})
+                errors[code] = errors.get(code, 0) + 1
+                if code in {"http_429","http_401","http_403"} or budget.retry_after:
+                    raise CollectionError(code)
+            elapsed = time.monotonic() - checkpoint_at
+            if rows_seen == 1 or row.incomplete or rows_seen % 25 == 0 or elapsed >= 15:
+                run.counts_json = counts()
+                run.save(update_fields=["counts_json", "updated_at"])
+                emit("job_progress", row.endpoint)
+                checkpoint_at = time.monotonic()
+        budget.check_time()
+        if incomplete:
+            audio_errors = endpoint_errors.get("spotify-audio-features", {})
+            for code in ('rapid_audio_provider_blocked', 'http_401', 'http_403', 'http_429', 'spotify_audio_features_access_unavailable'):
+                if code in audio_errors:
+                    raise CollectionError(code)
+            causes = [code for errors in endpoint_errors.values() for code in errors]
+            raise CollectionError(next((code for code in causes if code in {"http_401", "http_403", "http_429"}),
+                                       causes[0] if causes else "provider_collection_truncated"))
+    except CollectionError as exc:
+        incomplete = True
+        error = safe_error_code(exc)
+        endpoint = getattr(exc, "endpoint", "")
+        if endpoint in ENDPOINT_NAMES:
+            errors = endpoint_errors.setdefault(endpoint, {})
+            errors[error] = errors.get(error, 0) + 1
+    except Exception:
+        incomplete = True
+        error = "unexpected_collection_error"
+    if incomplete:
+        for code in ("http_429","http_401","http_403","provider_login_required","provider_blocked"):
+            if any(code in errors for errors in endpoint_errors.values()):
+                error = code
+                break
+    from .policy import schedule
+    outcome = schedule(job, platform, error, checkpoint, budget, queued, count)
+    run.status = "failed" if error else "succeeded"
+    run.finished_at = timezone.now()
+    run.counts_json = counts()
+    run.error_summary = error
+    with transaction.atomic():
+        fence(job)
+        run.save(update_fields=["status", "finished_at", "counts_json", "error_summary", "updated_at"])
+        if queued:
+            job.lease_token = job.claimed_at = job.lease_until = None
+        job.save(update_fields=["cursor_json", "next_run_at", "updated_at"]+
+                 (["lease_token","claimed_at","lease_until"] if queued else []))
+    emit("job_finished")
+    summary["failed" if error else "succeeded"] += 1
+    summary["snapshots"] += count
+    return True
+
 def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artist=None, force=False, progress=None, time_limit=7200, job_time_limit=300):
     if not 1 <= job_limit <= 10000:
         raise CollectionError("invalid_job_limit")
@@ -332,6 +536,13 @@ def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artis
         return summary
     try:
         now = timezone.now()
+        if os.getenv("ARTIST_SYNC_MODE", "cron") != "cron" or SyncJob.objects.filter(lease_until__gt=now).exists():
+            summary["locked"] = True
+            return summary
+        from provenance.leases import recover
+        with transaction.atomic():
+            for expired in SyncJob.objects.select_for_update().filter(lease_until__lte=now):
+                recover(expired, now)
         feature_access = {}  # One app-level 403 is shared across this invocation's artist jobs.
         jobs = SyncJob.objects.filter(job_type=JOB_TYPE, enabled=True).select_related("connection__artist", "connection__service", "connection__organization")
         if not force:
@@ -347,150 +558,9 @@ def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artis
             if len(streaming) > job_limit:
                 summary["social_blocked"] = True
         def run_job(job):
-            try:
-                total_budget.check_time()
-            except CollectionError:
-                summary["time_limit_reached"] = True
-                return False
-            budget = Budget(job_request_limit, parent=total_budget, seconds=job_time_limit)
-            try:
-                link = job_profile(job)
-            except (CollectionError, ValueError, TypeError, AttributeError):
-                link = None
-            if not link:
-                summary["skipped"] += 1
-                return True
-            started = timezone.now()
-            SyncRun.objects.filter(sync_job=job, status="running").update(status="failed", finished_at=started, error_summary="interrupted")
-            fingerprint = profile_fingerprint(enrichment_platform(job), link.url)
-            reuse = retry_snapshots(job, started, force, fingerprint=fingerprint)
-            day = started.replace(hour=0, minute=0, second=0, microsecond=0)
-            latest_hashes = {(day, collector, endpoint, external_id): digest for collector, endpoint, external_id, digest in
-                same_day_snapshots(job, started, fingerprint=fingerprint).values_list("collector", "object_type", "external_id", "payload_hash")}
-            backend = scraper_backend(enrichment_platform(job))
-            run = SyncRun.objects.create(sync_job=job, status="running", started_at=started, counts_json={"profile_fingerprint": fingerprint, "scraper_backend":backend.mode, "backend_identity":backend.identity, "scraper_revision":backend.revision})
-            run._metric_writer = MetricWriter()
-            run._latest_hashes = latest_hashes
-            count, incomplete, error, rows_seen = 0, False, "", 0
-            seed_count = None
-            seed_cursor = ""
-            seeds_processed = 0
-            endpoint_errors = {}
-            provider_limits = {}
-            before = budget.used
-            job_started_at = time.monotonic()
-            persist_seconds = 0.0
-            checkpoint_at = time.monotonic()
-
-            def counts():
-                return {"profile_fingerprint": fingerprint, "scraper_backend":backend.mode, "backend_identity":backend.identity, "scraper_revision":backend.revision, "catalog_seed_count":seed_count, "catalog_seed_cursor":seed_cursor, "catalog_seeds_processed":seeds_processed, "snapshots_created": count, "snapshots_reused": reuse.hits,
-                        "rows_seen": rows_seen, "requests": budget.used - before,
-                        "incomplete": incomplete, "provider_limits": provider_limits.copy(),
-                        "catalog_recordings_created": getattr(run, "_catalog_created", 0),
-                        "youtube_recordings_matched": getattr(run, "_youtube_matched", 0),
-                        "lyrics_candidates_created": getattr(run, "_lyrics_created", 0),
-                        "elapsed_seconds": round(time.monotonic() - job_started_at, 3),
-                        "persist_seconds": round(persist_seconds, 3),
-                        "endpoint_errors": {endpoint: errors.copy() for endpoint, errors in endpoint_errors.items()}}
-
-            def emit(event, endpoint=""):
-                if progress:
-                    progress_counts = counts()
-                    progress_counts.pop("profile_fingerprint")
-                    progress({"event": event, "job_id": str(job.pk), "run_id": str(run.pk),
-                              "platform": enrichment_platform(job), "status": run.status,
-                              "phase": "streaming" if enrichment_platform(job) in STREAMING_SERVICES else "social",
-                              "endpoint": endpoint, "error_code": error, **progress_counts})
-
-            emit("job_started")
-            try:
-                unavailable = set(os.environ.get('ARTIST_SCRAPER_UNAVAILABLE', '').split(','))
-                if enrichment_platform(job).replace('-', '_') in unavailable:
-                    raise CollectionError('provider_startup_unavailable')
-                options = {"reuse": reuse}
-                if enrichment_platform(job) == "spotify-audio-features":
-                    options["feature_access"] = feature_access
-                    options["reserve_request"] = lambda: reserve_audio_request(job.connection.organization_id)
-                if job.connection.service.slug == "tiktok":
-                    from .tiktok_catalog import music_context
-                    options["music_ids"], options["is_artist_music"] = music_context(job)
-                if enrichment_platform(job) in {"spotify-audio-features", "musixmatch"}:
-                    from .catalog_services import catalog_seeds
-                    options["catalog_seeds"] = catalog_seeds(job)
-                    seed_count = len(options["catalog_seeds"])
-                    prior = SyncRun.objects.filter(sync_job=job,
-                        counts_json__profile_fingerprint=fingerprint, counts_json__has_key="catalog_seed_cursor").exclude(
-                            counts_json__catalog_seed_cursor="").exclude(pk=run.pk).order_by("-started_at","-created_at","-pk").first()
-                    def marker(seed):
-                        return seed["recording_id"] + ":" + seed["external_id"]
-                    previous_cursor = prior.counts_json.get("catalog_seed_cursor", "") if prior else ""
-                    markers = [marker(seed) for seed in options["catalog_seeds"]]
-                    if previous_cursor in markers:
-                        offset = markers.index(previous_cursor) + 1
-                        options["catalog_seeds"] = options["catalog_seeds"][offset:] + options["catalog_seeds"][:offset]
-                        seed_cursor = previous_cursor
-                    def seed_finished(seed):
-                        nonlocal seed_cursor, seeds_processed
-                        seed_cursor = marker(seed)
-                        seeds_processed += 1
-                        run.counts_json = counts()
-                        run.save(update_fields=["counts_json","updated_at"])
-                    options["seed_finished"] = seed_finished
-                for row in collect(enrichment_platform(job), link.url, budget, **options):
-                    budget.check_time()
-                    observed_at = timezone.now()
-                    row_day = observed_at.replace(hour=0, minute=0, second=0, microsecond=0)
-                    if row_day != day:
-                        # A long invocation may cross midnight: old hashes cannot
-                        # suppress the next day's evidence or metric observations.
-                        run._latest_hashes = None
-                    persist_started = time.monotonic()
-                    count += persist(run, row, observed_at)
-                    persist_seconds += time.monotonic() - persist_started
-                    rows_seen += 1
-                    incomplete |= row.incomplete
-                    if row.limited:
-                        provider_limits[row.endpoint] = {"returned": len(row.payload.get("results", [])),
-                                                         "reported_total": row.payload.get("total_count")}
-                    if row.incomplete:
-                        endpoint = row.endpoint.removesuffix("-unavailable")
-                        code = safe_error_code(CollectionError(row.payload.get("error_code", "provider_collection_truncated")))
-                        errors = endpoint_errors.setdefault(endpoint, {})
-                        errors[code] = errors.get(code, 0) + 1
-                    elapsed = time.monotonic() - checkpoint_at
-                    if rows_seen == 1 or row.incomplete or rows_seen % 25 == 0 or elapsed >= 15:
-                        run.counts_json = counts()
-                        run.save(update_fields=["counts_json", "updated_at"])
-                        emit("job_progress", row.endpoint)
-                        checkpoint_at = time.monotonic()
-                if incomplete:
-                    audio_errors = endpoint_errors.get("spotify-audio-features", {})
-                    for code in ('rapid_audio_provider_blocked', 'http_401', 'http_403', 'http_429', 'spotify_audio_features_access_unavailable'):
-                        if code in audio_errors:
-                            raise CollectionError(code)
-                    raise CollectionError("provider_collection_truncated")
-            except CollectionError as exc:
-                incomplete = True
-                error = safe_error_code(exc)
-                endpoint = getattr(exc, "endpoint", "")
-                if endpoint in ENDPOINT_NAMES:
-                    errors = endpoint_errors.setdefault(endpoint, {})
-                    errors[error] = errors.get(error, 0) + 1
-            except Exception:
-                incomplete = True
-                error = "unexpected_collection_error"
-            run.status = "failed" if error else "succeeded"
-            run.finished_at = timezone.now()
-            run.counts_json = counts()
-            run.error_summary = error
-            run.save(update_fields=["status", "finished_at", "counts_json", "error_summary", "updated_at"])
-            if not error:
-                job.next_run_at = run.finished_at.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-                job.save(update_fields=["next_run_at", "updated_at"])
-            emit("job_finished")
-            summary["failed" if error else "succeeded"] += 1
-            summary["snapshots"] += count
-            return True
+            return execute_job(job, summary=summary, total_budget=total_budget,
+                job_request_limit=job_request_limit, job_time_limit=job_time_limit,
+                force=force, progress=progress, feature_access=feature_access)
 
         streaming_complete = run_streaming_services(streaming[:job_limit], run_job)
         if not streaming_complete or len(streaming) > job_limit or summary["failed"] or summary["skipped"]:

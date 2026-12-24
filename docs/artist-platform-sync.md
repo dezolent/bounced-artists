@@ -1,5 +1,9 @@
 # Daily artist platform collection
 
+See [dashboard and queue rollout](dashboard-rollout.md), [local performance](dashboard-performance.md)
+and [private reporting](private-reporting.md) for the opt-in working tree changes.
+Earlier dated deployment evidence does not establish their production status.
+
 Implemented on 2026-10-22 and subsequently pushed by the user. The separate Railway
 cron service has built the collector image, scheduled daily at 09:00 UTC. The user
 authorized a manual execution at 2026-10-23 01:56:30 UTC. Production observations
@@ -7,6 +11,32 @@ are visible in artist Insights. The manual batch finished after about 30 minutes
 427 snapshots, 462 HTTP attempts, four successful jobs and eleven failed/incomplete
 jobs. Nine failures were HTTP 502 and both other failures reported truncated Spotify
 coverage. Full collection is not verified. The user commits and pushes manually.
+
+## Resume behavior in the local checkout
+
+For YouTube, Instagram and TikTok each branch is keyed by endpoint and locator.
+The continuation also binds the job, connection, profile, backend fingerprint
+and original UTC window. A durable list receipt and its hash back pending IDs.
+The adapter advances only after the caller has saved each yielded item.
+Interrupted writes replay up to the last ten items via the same idempotent
+writer. Discovery can continue across midnight. Same-day detail cache keys and
+observations still use the actual collection day. A changed identity, --force,
+or a window older than six prior dates starts discovery again.
+
+Review counts_json.outcome, endpoint_errors, provider_limits, requests,
+http_retries, retry_count, elapsed_seconds and persist_seconds together.
+A missing optional detail can produce a partial run. The first endpoint cause
+is retained and authentication or throttling takes precedence. A missing cursor,
+repeated token or repeated page stops the branch. Provider caps are separate from
+endpoint failures. Job and invocation deadlines retain already committed rows.
+After repairing a bad or expired cursor use the Operations retry action for
+bounded rediscovery. Never copy the provider's next URL or a cursor from another job.
+
+Cron retains strict ordering. Queue dispatch considers eligible jobs independently
+and checks the current verified customer again on delivery. Enrichment still
+uses accepted grants and attributed seeds. Every HTTP attempt in queue mode
+reserves shared daily capacity. Long Retry-After headers defer work instead
+of holding the worker asleep. Read the rollout guide before changing modes.
 
 ## Catalog enrichment and unified recordings (2026-10-27 working tree)
 
@@ -170,8 +200,8 @@ include elapsed and persistence seconds to distinguish provider and database cos
 No migrations or model validation bypasses are introduced.
 
 These guards bound work rather than proving exhaustive collection. Large profiles
-may remain incomplete. Collection still restarts discovery on a later invocation;
-it does not resume pagination from a persisted cursor. Same-day unchanged evidence
+may remain incomplete. That historical version restarted discovery on a later invocation.
+The current checkout now checkpoints the three social collectors described above. Same-day unchanged evidence
 is deduplicated. With explicit user approval, the Railway plugin changed only the cron region to
 `us-west2` and read-back confirmed one replica there with the same `0 9 * * *`
 schedule. The database, volume and web app were not changed. No fresh collection

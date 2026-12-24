@@ -1,18 +1,24 @@
 from django.urls import path
 from . import views
+from analytics import api as reports
 from .review import review
 from . import user_management
 from . import system_accounts
 from . import publication
-from . import operations, review_queue
+from . import operations, review_queue, collection_operations
 from . import insights
 
 app_name='portal'
 urlpatterns=[
+    path("app/artists/<uuid:artist_id>/releases/<uuid:object_id>/report/",reports.release,name="release-report"),
+    path("api/portal/v1/artists/<uuid:artist_id>/reports/<slug:section>/",reports.Reports.as_view(),name="reports"),
+    path("api/portal/v1/reports/mcp/",reports.MCP.as_view(),name="report-mcp"),
     path('',views.ArtistLoginView.as_view(),name='login'),
     path('logout/',views.ArtistLogoutView.as_view(),name='logout'),
     path('app/',views.overview,name='overview'),
     path('app/operations/',operations.hub,name='operations'),
+    path('app/operations/collection/',collection_operations.index,name='collection-operations'),
+    path('app/operations/collection/<uuid:job_id>/action/',collection_operations.action,name='collection-action'),
     path('app/operations/<slug:key>/',operations.table,name='operation-table'),
     path('app/operations/<slug:key>/new/',operations.edit,name='operation-create'),
     path('app/operations/<slug:key>/<str:object_id>/',operations.detail,name='operation-detail'),

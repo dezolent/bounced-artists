@@ -1,0 +1,21 @@
+{% extends "portal/base.html" %}
+{% block title %}{{ report.title }} · Release report{% endblock %}
+{% block content %}
+<a class="back-link" href="{% url 'portal:release' artist.pk report.release %}">Back to release</a>
+<div class="page-heading"><div><span class="eyebrow">PRIVATE RELEASE REPORT</span><h1>{{ report.title }}</h1>
+<p>{% for track in report.tracks %}{{ track.recording__title }}{% if not forloop.last %} · {% endif %}{% endfor %}</p></div></div>
+<form class="panel" method="get"><label>Pre-release baseline in days <input type="number" min="1" max="90" name="baseline" value="{{ report.baseline }}"></label> <button class="button button-secondary">Compare</button></form>
+{% if report.unavailable %}<p>{{ report.unavailable }}</p>{% endif %}
+<section class="panel catalog-section"><h2>Platform outcomes</h2>
+<p>Reported counters on release days 1, 7 and 28 compared with the pre-release average. Timing alone shows correlation.</p>
+<div class="table-wrap"><table><thead><tr><th>Platform and item</th><th>Baseline</th><th>Day 1</th><th>Day 7</th><th>Day 28</th></tr></thead><tbody>
+{% for row in report.milestones %}<tr><td>{{ row.platform }} · {{ row.metric }}<br>{{ row.object }}</td><td>{{ row.baseline|floatformat:1|default:"—" }}</td>
+{% for point in row.points %}<td>{{ point.value|floatformat:0|default:"—" }}{% if point.vs_baseline != None %} (Δ {{ point.vs_baseline|floatformat:1 }}){% endif %}{% if point.reset %} · reset{% endif %}{% if point.incomplete %} · incomplete{% endif %}</td>{% endfor %}</tr>{% empty %}<tr><td colspan="5">No matched observations.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="panel catalog-section"><h2>Fanlink actions</h2>
+<p>Direct page activity. Outbound clicks do not confirm streams. Unique users apply only to the displayed period.</p>
+{% for link in report.fanlinks %}<h3>/stream/{{ link.slug }}</h3>
+{% for row in report.conversions %}{% if row.fanlink == link.id %}<p>{{ row.start }} – {{ row.end }} · {{ row.timezone }} · {{ row.method }} · {{ row.clickers|default_if_none:"—" }} clickers / {{ row.viewers|default_if_none:"—" }} viewers · {% if row.rate != None %}ratio {{ row.rate|floatformat:4 }}{% else %}rate unavailable{% endif %}</p>{% endif %}{% endfor %}
+{% empty %}<p>No approved fanlinks.</p>{% endfor %}</section>
+<section class="panel catalog-section"><h2>Meta Ads</h2><p>Platform-reported campaign activity and approved links.</p>
+{% for row in report.campaigns %}<p>{{ row.start }} · {{ row.timezone }} · Campaign {{ row.campaign }} · Ad {{ row.ad }} · Creative {{ row.creative|default:"—" }} · Post {{ row.post|default:"—" }} · UTM {{ row.utm_campaign|default:"—" }} · {{ row.impressions }} impressions · {{ row.clicks }} clicks {% if row.spend %}· {{ row.spend }} {{ row.currency }}{% endif %}</p>{% empty %}<p>No mapped campaign activity.</p>{% endfor %}</section>
+{% endblock %}

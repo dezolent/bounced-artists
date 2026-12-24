@@ -318,6 +318,9 @@ erDiagram
     REVIEWCANDIDATE {
         uuid id PK
     }
+    COLLECTIONBUDGET {
+        uuid id PK
+    }
     ORGANIZATION ||--o{ CONNECTION : "organization"
     ARTIST ||--o{ CONNECTION : "artist"
     SERVICE ||--o{ CONNECTION : "service"
@@ -424,6 +427,18 @@ erDiagram
     PLAYLISTAPPEARANCE {
         uuid id PK
     }
+    DASHBOARDSNAPSHOT {
+        uuid id PK
+    }
+    REPORTACCOUNT {
+        uuid id PK
+    }
+    CAMPAIGNLINK {
+        uuid id PK
+    }
+    DAILYSUMMARY {
+        uuid id PK
+    }
     SERVICE ||--o{ METRICDEFINITION : "service"
     ORGANIZATION ||--o{ METRICSERIES : "organization"
     METRICDEFINITION ||--o{ METRICSERIES : "metric_definition"
@@ -438,4 +453,12 @@ erDiagram
     RECORDING ||--o{ PLAYLISTAPPEARANCE : "recording"
     PLATFORMOBJECT ||--o{ PLAYLISTAPPEARANCE : "playlist_object"
     SOURCERECORD ||--o{ PLAYLISTAPPEARANCE : "source_record"
+    ARTIST ||--o{ REPORTACCOUNT : "artist"
+    SYNCJOB ||--o{ REPORTACCOUNT : "job"
+    REPORTACCOUNT ||--o{ CAMPAIGNLINK : "account"
+    FANLINKPAGE ||--o{ CAMPAIGNLINK : "fanlink"
+    PLATFORMOBJECT ||--o{ CAMPAIGNLINK : "post"
+    ARTIST ||--o{ DAILYSUMMARY : "artist"
+    PLATFORMOBJECT ||--o{ DAILYSUMMARY : "platform_object"
+    METRICOBSERVATION ||--o{ DAILYSUMMARY : "observation"
 ```

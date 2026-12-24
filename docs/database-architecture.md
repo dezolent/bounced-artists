@@ -1,8 +1,11 @@
 # Database architecture
 
+See [dashboard and queue rollout](dashboard-rollout.md), [local performance](dashboard-performance.md)
+and [private reporting](private-reporting.md) for the opt-in working tree changes.
+Earlier dated deployment evidence does not establish their production status.
+
 Bounced Artists uses one Django application and the existing PostgreSQL database.
-The seven domain apps contain 72 models, with three additional portal support
-tables for login limits, private change history and review requests. Existing
+The generated schema lists the current domain and portal support models. Existing
 artist UUIDs and the legacy private read API are preserved. [The dictionary](schema-dictionary.md)
 lists domain tables and fields; [ER views](entity-relationships.md) show foreign
 keys. This describes the checkout; see status for what has actually been deployed.
@@ -21,7 +24,7 @@ evidence; [operations](operations.md) owns commands and infrastructure identifie
 | `events` | Event/venue/source/ticket schema and Admin; no event connector |
 | `provenance` | Source snapshots, connections/jobs/runs, daily public platform collectors, observations, overrides, review and audit |
 | `publishing` | Website/draft pages, SEO, fanlinks, transactional approval/outbox; no delivery |
-| `analytics` | Daily public platform metric snapshots; report/audio/playlist schema |
+| `analytics` | Dashboard projections, daily measurements, private account reports, audio and playlist evidence |
 | `portal` | Session login, responsive artist workspace, explicit scoped editorial CRUD, validated private media and review UI |
 
 ## Implemented endpoints and access
@@ -37,6 +40,9 @@ evidence; [operations](operations.md) owns commands and infrastructure identifie
 | `/app/artists/<uuid>/data/...` | Scoped editorial forms, records and removal/restoration |
 | `/app/artists/<uuid>/insights/...` | Artist-scoped public platform metadata, daily audience metrics and collection freshness |
 | `/api/portal/v1/artists/<uuid>/<resource>/` | Session-authenticated editorial CRUD, explicit fields and CSRF |
+| `/api/portal/v1/artists/<uuid>/reports/<section>/` | Authenticated GET with artist grants and separate financial permission |
+| `/api/portal/v1/reports/mcp/` | Optional read-only MCP adapter over the same selectors |
+| `/app/operations/collection/` | Staff health view and signed CSRF-protected job actions |
 | `/api/public/v1/artists/<approved_slug>/...` | Anonymous read-only approved artist/catalog/fanlinks and selected sanitized artwork |
 
 Legacy artist API methods are GET/HEAD/OPTIONS only. Owner/editor/viewer retain
@@ -198,7 +204,8 @@ workspace assets. Brand artwork is also used on platform/fanlink destinations.
 | Idempotent service references and artist ownership backfill | Implemented |
 | Transactional approval and publication request | Implemented service function; no delivery |
 | Verified Dezolent website bundle importer | Implemented and applied; source snapshots and typed rows, no publishing |
-| External APIs, scrapers, MLC/PRO and event connectors | Future |
+| GA4 and Meta Ads | Disabled by default, offline fixtures verified |
+| MLC/PRO and event connectors | Awaiting authorized inputs |
 | Approved-content API and artist workspace | Implemented in checkout; deployment tracked separately |
 | Netlify hook and Astro migration | Outside this implementation |
 | Public platform metadata/metric collection and artist Insights | Implemented locally; Railway activation pending |

@@ -15,7 +15,7 @@ def duration(value):
 
 
 def details(request,artist,kind,obj):
-    from .views import asset_context, cover_url, decorate, platform_links, set_credit_display
+    from .views import asset_context, cover_url, decorate, decorate_page, platform_links, set_credit_display
     from .asset_display import text_preview, asset_icon
     from .validation import safe_external_url
     from django.core.exceptions import ValidationError
@@ -51,13 +51,13 @@ def details(request,artist,kind,obj):
         metadata.append(('Explicit content','Not set' if obj.explicit is None else 'Yes' if obj.explicit else 'No'))
         work_links = list(scoped(request.user,artist,'recording-works').filter(recording=obj).select_related('work'))
         release_ids = scoped(request.user,artist,'tracks').filter(recording=obj).values('release_id')
-        releases = [decorate(request,artist,row,'releases') for row in scoped(request.user,artist,'releases').filter(pk__in=release_ids)]
+        releases = decorate_page(request, artist, scoped(request.user,artist,'releases').filter(pk__in=release_ids), 'releases')
         derived_labels = scoped(request.user,artist,'release-labels').filter(release__in=releases).select_related('label','release')
         total_duration, incomplete = obj.duration_ms, False
     else:
         tracks = list(scoped(request.user,artist,'tracks').filter(release=obj).select_related('recording','medium').order_by('disc_number','track_number','pk'))
+        decorate_page(request, artist, [track.recording for track in tracks], 'recordings')
         for track in tracks:
-            decorate(request,artist,track.recording,'recordings')
             track.duration_display = duration(track.duration_ms if track.duration_ms is not None else track.recording.duration_ms)
         lengths = [track.duration_ms if track.duration_ms is not None else track.recording.duration_ms for track in tracks]
         total_duration = sum(value for value in lengths if value is not None) if any(value is not None for value in lengths) else None

@@ -8,3 +8,5 @@ __pycache__
 staticfiles
 .superpowers
 *.sqlite3
+
+artifacts

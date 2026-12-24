@@ -1,0 +1,108 @@
+"""Explicit, replay-resistant staff actions. No inline collection or reporting."""
+from django.contrib import messages
+from django.core import signing
+from django.core.paginator import Paginator
+from django.db import transaction
+from django.http import HttpResponseBadRequest, HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_POST
+
+from analytics.health import status
+from analytics.models import DashboardSnapshot
+from analytics.snapshots import request_refresh
+from artists.customer_workspaces import collection_artists
+from provenance.collectors.http import CollectionError
+from provenance.collectors.runner import JOB_TYPE, job_profile
+from provenance.models import AuditEvent, SyncJob, SyncRun
+from .operations import operator_required
+from .views import context
+
+SALT = "portal.collection.action"
+
+
+@operator_required
+@require_GET
+def index(request):
+    rows = []
+    for artist in collection_artists():
+        for row in status(artist,staff=True):
+            row["artist"] = artist
+            row["version"] = signing.dumps([str(row["job"]),str(request.user.pk),row["revision"]],salt=SALT)
+            rows.append(row)
+    page = Paginator(rows,25).get_page(request.GET.get("page"))
+    return render(request,"portal/collection.html",context(request,page_obj=page))
+
+
+@operator_required
+@require_POST
+@transaction.atomic
+def action(request, job_id):
+    jobs = SyncJob.objects.select_for_update(of=("self",)).select_related(
+        "connection__artist","connection__service").filter(connection__artist__in=collection_artists(),job_type=JOB_TYPE)
+    job = get_object_or_404(jobs,pk=job_id)
+    artist = job.connection.artist
+    if job.connection.organization_id != artist.organization_id:
+        return HttpResponseBadRequest()
+    try:
+        version = signing.loads(request.POST.get("version",""),salt=SALT,max_age=1800)
+    except signing.BadSignature:
+        return HttpResponseBadRequest()
+    if version != [str(job.pk),str(request.user.pk),job.updated_at.isoformat()]:
+        return HttpResponse("Already submitted or changed. Reload collection health.",status=409)
+    task = request.POST.get("action")
+    changes = {"operation":task, "previously_enabled":job.enabled}
+    fields = ["updated_at"]
+    if task in {"pause","resume"}:
+        if job.enabled == (task=="resume"):
+            return HttpResponse(status=409)
+        if task=="resume":
+            try:
+                if job.cursor_json.get("enrichment")=="spotify-audio-features":
+                    from provenance.collectors.catalog_services import seed_profile
+                    valid = seed_profile(job, allow_paused=True)
+                else:
+                    valid = job_profile(job)
+            except (CollectionError,ValueError,AttributeError):
+                valid = None
+            if not valid:
+                return HttpResponse("Verify the active customer profile first.",status=409)
+        job.enabled = task=="resume"
+        fields.append("enabled")
+    elif task=="retry":
+        run = SyncRun.objects.filter(sync_job=job).order_by("-created_at","-pk").first()
+        if (not job.enabled or not run or run.status!="failed" or
+                (job.lease_until and job.lease_until>timezone.now())):
+            return HttpResponse(status=409)
+        if run.error_summary in {"expired_pagination_cursor","missing_page_evidence","repeated_pagination_cursor",
+                                  "missing_pagination_cursor","non_advancing_page"}:
+            job.cursor_json.pop("continuation",None)
+        job.cursor_json.pop("blocked",None)
+        job.cursor_json.pop("retry_count",None)
+        job.next_run_at = timezone.now()
+        fields.extend(["next_run_at","cursor_json"])
+    elif task in {"backfill","rebuild"}:
+        days = 0
+        if task=="backfill":
+            try:
+                days = int(request.POST.get("days",""))
+            except ValueError:
+                return HttpResponseBadRequest()
+            if not 1<=days<=31:
+                return HttpResponseBadRequest()
+            changes["days"] = days
+        snapshot = DashboardSnapshot.objects.select_for_update().get(pk=request_refresh(artist).pk)
+        snapshot.history_days = max(days,snapshot.history_days)
+        snapshot.dirty = True
+        snapshot.build_token = None
+        snapshot.save(update_fields=["history_days","dirty","build_token"])
+        if task=="rebuild":
+            DashboardSnapshot.objects.filter(pk=request_refresh(None).pk).update(dirty=True,build_token=None)
+    else:
+        return HttpResponseBadRequest()
+    changes["enabled"] = job.enabled
+    job.save(update_fields=fields)
+    AuditEvent.objects.create(organization=artist.organization,user=request.user,
+        action="collection."+task,target_label=str(job.pk),change_json=changes)
+    messages.success(request,"Collection settings updated. Pending work runs on the next eligible cycle.")
+    return redirect("portal:collection-operations")

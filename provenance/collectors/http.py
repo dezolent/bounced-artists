@@ -19,6 +19,8 @@ PROVIDER_ERROR_CODES = frozenset({
 })
 
 SAFE_ERROR_CODES = {
+    "missing_page_evidence", "expired_pagination_cursor", "non_advancing_page", "batch_limit",
+    "job_paused", "lease_lost", "provider_throttled", "shared_request_limit", "unexpected_collection_error",
     "request_limit", "invalid_request_limit", "invalid_job_limit", "invalid_request_path",
     "network_error", "invalid_json", "invalid_response_shape", "provider_error",
     "response_too_large", "rate_limit_wait_exceeded", "missing_omkar_credentials",
@@ -60,6 +62,9 @@ class Budget:
             raise CollectionError("invalid_request_limit")
         self.limit = limit
         self.used = 0
+        self.retry_after = 0
+        self.retries = 0
+        self.reserve = None
         self.parent = parent
         if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds <= 86400):
             raise CollectionError("invalid_time_limit")
@@ -77,6 +82,8 @@ class Budget:
             raise CollectionError("job_request_limit" if self.parent is not None else "request_limit")
         if self.parent is not None:
             self.parent.take()
+        if self.reserve:
+            self.reserve()
         self.used += 1
 
 
@@ -127,7 +134,8 @@ class JsonClient:
 
     def _request(self, path, params=None, data=None):
         # Neither scraped links nor pagination URLs are allowed to choose an origin.
-        if not path.startswith("/") or path.startswith("//") or any(c in path for c in (":", "?", "#", "\\")):
+        report = self.origin == "https://analyticsdata.googleapis.com" and re.fullmatch(r"/v1beta/properties/[0-9]+:runReport", path)
+        if not report and (not path.startswith("/") or path.startswith("//") or any(c in path for c in (":", "?", "#", "\\"))):
             raise CollectionError("invalid_request_path")
         self.budget.check_time()
         if path in self.unavailable_endpoints:
@@ -137,6 +145,8 @@ class JsonClient:
             url += "?" + urlencode(params)
         for attempt in range(self.max_attempts):
             self.budget.take()
+            if attempt:
+                self.budget.retries += 1
             request = Request(url, data=data, headers={"Accept": "application/json", **self.headers})
             try:
                 with self.opener.open(request, timeout=45) as response:
@@ -176,6 +186,17 @@ class JsonClient:
                     self.unavailable_endpoints[path] = code
                 if code and code != "provider_upstream_error":
                     raise CollectionError(code) from None
+                if retry_after:
+                    from email.utils import parsedate_to_datetime
+                    try:
+                        wait = int(retry_after) if retry_after.isdigit() else int(parsedate_to_datetime(retry_after).timestamp()-time.time())+1
+                    except (TypeError, ValueError, OverflowError):
+                        wait = 0
+                    if wait > 5:
+                        self.budget.retry_after = max(self.budget.retry_after, wait)
+                        self.unavailable_endpoints[path] = f"http_{exc.code}"
+                        raise CollectionError(f"http_{exc.code}") from None
+                    retry_after = wait
                 if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < self.max_attempts:
                     time.sleep(retry_delay(attempt, retry_after))
                     continue

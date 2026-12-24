@@ -32,9 +32,9 @@ SOURCES = {
     "catalog": "Verified Dezolent website bundle import and staff reconciliation; external catalog connectors are future",
     "rights": "Unverified website assertions, artist supplied documentation and future authorized society evidence",
     "events": "Future Bandsintown/EDMTrain connectors and staff entry",
-    "provenance": "Verified website export snapshots and staff evidence; API, scraper and report connectors are future",
+    "provenance": "Website, collector and private report evidence, receipts, quotas and staff decisions",
     "publishing": "Imported draft website content, staff approval and future publication worker",
-    "analytics": "Future authorized reports and platform observations",
+    "analytics": "Scoped platform observations, derived dashboards, daily summaries and authorized reports",
 }
 OWNERSHIP = {
     "artists.Artist": "organization FK; artist memberships grant private artist scope",

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -73,3 +74,7 @@ FILE_UPLOAD_HANDLERS = [
     'django.core.files.uploadhandler.MemoryFileUploadHandler',
     'django.core.files.uploadhandler.TemporaryFileUploadHandler',
 ]
+
+
+DASHBOARD_SNAPSHOTS = os.environ.get("DASHBOARD_SNAPSHOTS") == "1"
+DASHBOARD_CACHE_URL = os.environ.get("DASHBOARD_CACHE_URL", "")

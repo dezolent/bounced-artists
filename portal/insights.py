@@ -46,6 +46,7 @@ def sources_for(artist):
     return SourceRecord.objects.filter(organization=artist.organization,
         sync_run__sync_job__connection__artist=artist,
         sync_run__sync_job__connection__organization=artist.organization,
+        service_id=F("sync_run__sync_job__connection__service_id"), sync_run__sync_job__job_type="daily_public_platform",
         object_type__in=ENDPOINTS, collector__in=["omkar", "spotify-web-api"])
 
 
@@ -117,7 +118,7 @@ def metric_cards_for_sources(artist, sources, *, history=False):
                 source_record__object_type__in=[endpoint for endpoint, source_kind in SOURCE_KINDS.items() if source_kind == kind])
     observations = MetricObservation.objects.filter(condition,
         source_record__in=sources_for(artist), quality_status__in=["pending", "accepted"],
-        series__organization=artist.organization,
+        series__organization=artist.organization, series__metric_definition__service_id=F("source_record__service_id"),
         source_record__service_id=F("series__platform_object__service_id"),
         source_record__external_id=F("series__platform_object__external_id"),
     ).select_related("series__metric_definition", "series__platform_object__service", "source_record")

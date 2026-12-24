@@ -1,6 +1,28 @@
 # Current status and evidence
 
-Last verified locally **2026-10-31**; approved production credit repair and live portal readback verified **2026-10-31**, and collection logs **2026-10-29**. Evidence below retains its own date. This is a dated record, not a live monitor. Recheck
+See [dashboard and queue rollout](dashboard-rollout.md), [local performance](dashboard-performance.md)
+and [private reporting](private-reporting.md) for the opt-in working tree changes.
+Earlier dated deployment evidence does not establish their production status.
+
+## Local dashboard, collection and report work (2026-12-24 UTC)
+
+- Local `make verify` passed 669 PostgreSQL tests, system checks, migration
+  drift and generated-schema consistency for 85 domain models. Both Docker
+  images built, and the standalone Redis worker and image smoke tests passed.
+- Benchmarked authenticated rendering with 11,434 observations. The measured
+  historical SQL bottlenecks were latest-value and 30-day revision selection.
+  Snapshot reads stay off until an operator backfills and compares each scope.
+- The existing cron remains the default. The alternate queue uses PostgreSQL
+  leases, Redis transport and separate collection and analytics workers. Local
+  smoke tests ran the two images with an isolated DB and offline provider stubs.
+  They checked the six consumers, shutdown and same-day reuse after returning to
+  cron. Live provider coverage, Railway latency and worker capacity are unknown.
+- Private GA4 and Meta Ads reporting was exercised with synthetic inputs only.
+  See the prerequisites in the report guide for outstanding external formats.
+  No deployment, external account change, publication or production write.
+
+Earlier evidence includes production credit repair and live portal readback
+verified **2026-10-31**, and collection logs **2026-10-29**. Evidence below retains its own date. This is a dated record, not a live monitor. Recheck
 mutable facts only when the next task depends on them; use known IDs in
 [operations](operations.md#railway-resources) instead of rediscovering resources.
 

@@ -1,5 +1,9 @@
 # Operations
 
+See [dashboard and queue rollout](dashboard-rollout.md), [local performance](dashboard-performance.md)
+and [private reporting](private-reporting.md) for the opt-in working tree changes.
+Earlier dated deployment evidence does not establish their production status.
+
 Canonical commands and environment/deployment reference. See [status](status.md)
 for dated evidence; use [architecture](database-architecture.md) for domain/access
 rules and [the import contract](dezolent-import-plan.md) for preservation rules.
@@ -113,8 +117,9 @@ retain their UUIDs and can be restored without fabricating artist ownership.
 Evidence, source-backed rights claims, uploaded versions, audit history, publication
 revisions and generated observations/runs are preserved rather than edited. Raw
 payloads, credential references, session keys and private storage locations are
-withheld. This UI does not install or run collectors, import processors, analytics
-engines or delivery workers; those remain unimplemented. Website creation records
+withheld. Collection health offers staff-only POST controls for pause, resume,
+retry, report backfill and snapshot rebuild. Requests are audited and processed
+by the configured collector and maintenance jobs. No publication worker is added. Website creation records
 a connection, and publishing exposes API data without changing DNS, provisioning
 hosting or deploying a website.
 

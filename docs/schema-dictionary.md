@@ -991,7 +991,7 @@ Constraints: ticket_offer_unique. Indexes: FK/PK/unique indexes.
 
 ## provenance
 
-Intended sources: Verified website export snapshots and staff evidence; API, scraper and report connectors are future. See [status](status.md) for populated data and implemented integrations; table existence does not imply a running connector.
+Intended sources: Website, collector and private report evidence, receipts, quotas and staff decisions. See [status](status.md) for populated data and implemented integrations; table existence does not imply a running connector.
 
 ### Connection (`provenance_connection`)
 
@@ -1022,6 +1022,9 @@ Ownership: inherits from provenance.Connection via connection.
 | `id UUIDField PK UNIQUE` |
 | `created_at DateTimeField` |
 | `updated_at DateTimeField` |
+| `lease_token UUIDField NULL` |
+| `lease_until DateTimeField NULL` |
+| `claimed_at DateTimeField NULL` |
 | `connection_id ForeignKey FK→provenance.Connection (CASCADE)` |
 | `job_type CharField` |
 | `schedule CharField` |
@@ -1040,6 +1043,7 @@ Ownership: inherits from provenance.SyncJob via sync_job.
 | `id UUIDField PK UNIQUE` |
 | `created_at DateTimeField` |
 | `updated_at DateTimeField` |
+| `lease_token UUIDField NULL` |
 | `sync_job_id ForeignKey FK→provenance.SyncJob (CASCADE)` |
 | `status CharField` |
 | `started_at DateTimeField NULL` |
@@ -1174,6 +1178,22 @@ Ownership: inherits from provenance.ReviewItem via review_item.
 | `target_id ForeignKey FK→provenance.EntityTarget (CASCADE)` |
 
 Constraints: review_candidate_unique. Indexes: FK/PK/unique indexes.
+
+### CollectionBudget (`provenance_collectionbudget`)
+
+Ownership: staff governed; see architecture for access path.
+
+| Column and type |
+| --- |
+| `id UUIDField PK UNIQUE` |
+| `created_at DateTimeField` |
+| `updated_at DateTimeField` |
+| `provider CharField UNIQUE` |
+| `window DateField NULL` |
+| `requests PositiveIntegerField` |
+| `resume_at DateTimeField NULL` |
+
+Constraints: model field constraints only. Indexes: FK/PK/unique indexes.
 
 ## publishing
 
@@ -1360,7 +1380,7 @@ Constraints: approved_artwork_unique. Indexes: FK/PK/unique indexes.
 
 ## analytics
 
-Intended sources: Future authorized reports and platform observations. See [status](status.md) for populated data and implemented integrations; table existence does not imply a running connector.
+Intended sources: Scoped platform observations, derived dashboards, daily summaries and authorized reports. See [status](status.md) for populated data and implemented integrations; table existence does not imply a running connector.
 
 ### MetricDefinition (`analytics_metricdefinition`)
 
@@ -1476,3 +1496,79 @@ Ownership: inherits from catalog.Recording via recording.
 | `source_record_id ForeignKey FK→provenance.SourceRecord (PROTECT) NULL` |
 
 Constraints: playlist_observation_dates_valid. Indexes: FK/PK/unique indexes.
+
+### DashboardSnapshot (`analytics_dashboardsnapshot`)
+
+Ownership: staff governed; see architecture for access path.
+
+| Column and type |
+| --- |
+| `id UUIDField PK UNIQUE` |
+| `created_at DateTimeField` |
+| `updated_at DateTimeField` |
+| `scope CharField UNIQUE` |
+| `version PositiveIntegerField` |
+| `payload JSONField` |
+| `published_at DateTimeField NULL` |
+| `build_token UUIDField NULL` |
+| `history_days PositiveSmallIntegerField` |
+| `dirty BooleanField` |
+| `revoked BooleanField` |
+
+Constraints: model field constraints only. Indexes: FK/PK/unique indexes.
+
+### ReportAccount (`analytics_reportaccount`)
+
+Ownership: inherits from artists.Artist via artist.
+
+| Column and type |
+| --- |
+| `id UUIDField PK UNIQUE` |
+| `created_at DateTimeField` |
+| `updated_at DateTimeField` |
+| `artist_id ForeignKey FK→artists.Artist (PROTECT)` |
+| `job_id OneToOneField FK→provenance.SyncJob (PROTECT) UNIQUE` |
+| `provider CharField` |
+| `external_id CharField` |
+| `timezone CharField` |
+
+Constraints: report_account_identity. Indexes: FK/PK/unique indexes.
+
+### CampaignLink (`analytics_campaignlink`)
+
+Ownership: staff governed; see architecture for access path.
+
+| Column and type |
+| --- |
+| `id UUIDField PK UNIQUE` |
+| `created_at DateTimeField` |
+| `updated_at DateTimeField` |
+| `account_id ForeignKey FK→analytics.ReportAccount (PROTECT)` |
+| `ad_id CharField` |
+| `fanlink_id ForeignKey FK→publishing.FanlinkPage (PROTECT)` |
+| `post_id ForeignKey FK→catalog.PlatformObject (PROTECT) NULL` |
+| `creative_id CharField` |
+| `utm_campaign CharField` |
+| `approved BooleanField` |
+
+Constraints: ad_link_identity. Indexes: FK/PK/unique indexes.
+
+### DailySummary (`analytics_dailysummary`)
+
+Ownership: inherits from artists.Artist via artist.
+
+| Column and type |
+| --- |
+| `id UUIDField PK UNIQUE` |
+| `created_at DateTimeField` |
+| `updated_at DateTimeField` |
+| `artist_id ForeignKey FK→artists.Artist (CASCADE)` |
+| `day DateField` |
+| `platform_object_id ForeignKey FK→catalog.PlatformObject (PROTECT)` |
+| `metric CharField` |
+| `observation_id ForeignKey FK→analytics.MetricObservation (PROTECT)` |
+| `delta DecimalField NULL` |
+| `reset BooleanField` |
+| `current BooleanField` |
+
+Constraints: daily_object_metric. Indexes: FK/PK/unique indexes.

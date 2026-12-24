@@ -86,6 +86,10 @@ def cover_url(request, artist, obj):
             release_ids = scoped(request.user,artist,'tracks').filter(recording=obj).values('release_id')
             relation = active_rows(ReleaseAsset.objects.filter(release_id__in=release_ids,purpose='cover',asset__in=assets)).order_by('-is_primary','id').first()
             asset = relation.asset if relation else None
+    return asset_preview(artist, asset)
+
+
+def asset_preview(artist, asset):
     if not asset:
         return ''
     if asset.current_version_id and asset.current_version.preview_file:
@@ -98,11 +102,52 @@ def cover_url(request, artist, obj):
         return ''
 
 
-def decorate(request, artist, obj, kind):
+def decorate_page(request, artist, rows, kind):
+    from collections import defaultdict
+    from catalog.models import RecordingArtist, ReleaseArtist
+
+    rows = list(rows)
+    if not rows:
+        return rows
+    recordings = kind == 'recordings'
+    parent = 'recording_id' if recordings else 'release_id'
+    ids = {obj.pk for obj in rows}
+    credits = defaultdict(list)
+    model = RecordingArtist if recordings else ReleaseArtist
+    for credit in active_rows(model.objects.filter(**{parent+'__in': ids},
+            artist__organization_id=artist.organization_id, artist__archived_at__isnull=True)
+            ).select_related('artist').order_by('billing_order', 'pk'):
+        credits[getattr(credit, parent)].append(credit)
+
+    assets = scoped(request.user, artist, 'assets')
+    def covers(model, **filters):
+        return active_rows(model.objects.filter(asset__in=assets, purpose='cover', **filters)
+            ).select_related('asset__current_version').order_by('-is_primary', 'id')
+
+    found = {}
+    for link in covers(RecordingAsset if recordings else ReleaseAsset, **{parent+'__in': ids}):
+        found.setdefault(getattr(link, parent), link.asset)
+    if recordings and ids - found.keys():
+        releases = defaultdict(list)
+        for release, recording in scoped(request.user, artist, 'tracks').filter(
+                recording_id__in=ids-found.keys()).values_list('release_id', 'recording_id'):
+            releases[release].append(recording)
+        for link in covers(ReleaseAsset, release_id__in=releases.keys()):
+            for recording in releases[link.release_id]:
+                found.setdefault(recording, link.asset)
+    for obj in rows:
+        obj.cover_url = asset_preview(artist, found.get(obj.pk))
+        obj.artist_display = credit_text(credits[obj.pk])
+        decorate(request, artist, obj, kind, prepared=True)
+    return rows
+
+
+def decorate(request, artist, obj, kind, *, prepared=False):
     if kind in ('recordings','releases'):
         obj.detail_url = reverse('portal:recording' if kind == 'recordings' else 'portal:release',args=[artist.pk,obj.pk])
-        obj.cover_url = cover_url(request,artist,obj)
-        set_credit_display(obj)
+        if not prepared:
+            obj.cover_url = cover_url(request,artist,obj)
+            set_credit_display(obj)
         from .catalog_display import duration
         obj.duration_display=duration(obj.duration_ms) if kind=='recordings' else ''
     else:
@@ -112,7 +157,11 @@ def decorate(request, artist, obj, kind):
 
 def set_credit_display(obj):
     credits=active_rows(obj.credits.filter(artist__organization_id=obj.organization_id,artist__archived_at__isnull=True)).select_related('artist').order_by('billing_order','pk')
-    obj.artist_display=''.join((credit.credited_as or credit.artist.name)+(credit.join_phrase or ' · ') for credit in credits).removesuffix(' · ') or 'Credits pending'
+    obj.artist_display = credit_text(credits)
+
+
+def credit_text(credits):
+    return ''.join((credit.credited_as or credit.artist.name)+(credit.join_phrase or ' · ') for credit in credits).removesuffix(' · ') or 'Credits pending'
 
 
 @login_required
@@ -124,8 +173,16 @@ def overview(request):
     if not artist:
         return render(request,'portal/no_access.html',context(request))
     counts = {kind:scoped(request.user,artist,kind).count() for kind in ('recordings','releases','assets','fanlinks')}
-    recent = [decorate(request,artist,row,'recordings') for row in scoped(request.user,artist,'recordings').order_by(F('original_release_date').desc(nulls_last=True), 'title', 'pk')[:8]]
-    return render(request,'portal/overview.html',context(request,artist,audio_profile=artist_audio(request.user,artist),dashboard=dashboard_for(request.user,artist,portfolio=request.GET.get('metrics_scope')=='all'),counts=counts,recordings=recent,recent_recordings=recent,review_pending=CatalogReviewRequest.objects.filter(artist=artist,status='pending').exists(),request_review_url=reverse('portal:request-review',args=[artist.pk]),recent_changes=EditorialChange.objects.filter(artist=artist).order_by('-created_at')[:6]))
+    recent = decorate_page(request, artist, scoped(request.user,artist,'recordings').order_by(F('original_release_date').desc(nulls_last=True), 'title', 'pk')[:8], 'recordings')
+    from django.conf import settings
+    portfolio = request.user.is_staff and request.GET.get('metrics_scope') == 'all'
+    if settings.DASHBOARD_SNAPSHOTS:
+        from analytics.snapshots import presentation
+        dashboard, audio = presentation(request.user, artist, portfolio)
+    else:
+        dashboard = dashboard_for(request.user, artist, portfolio=portfolio)
+        audio = artist_audio(request.user, artist)
+    return render(request,'portal/overview.html',context(request,artist,audio_profile=audio,dashboard=dashboard,counts=counts,recordings=recent,recent_recordings=recent,review_pending=CatalogReviewRequest.objects.filter(artist=artist,status='pending').exists(),request_review_url=reverse('portal:request-review',args=[artist.pk]),recent_changes=EditorialChange.objects.filter(artist=artist).order_by('-created_at')[:6]))
 
 
 @login_required
@@ -136,7 +193,7 @@ def catalog(request, artist_id):
     rows,filters = catalog_selection(request.user,artist,request.GET)
     kind = filters['kind']
     page = Paginator(rows,24).get_page(request.GET.get('page'))
-    decorated = [decorate(request,artist,row,kind) for row in page]
+    decorated = decorate_page(request, artist, page, kind)
     return render(request,'portal/catalog.html',context(request,artist,recordings=decorated,releases=decorated if kind=='releases' else [],page_obj=page,**filters))
 
 
@@ -164,7 +221,7 @@ def asset_context(request,artist,links):
     for asset in accessible.filter(pk__in=active_rows(links).values('asset_id')).select_related('current_version'):
         decorate(request,artist,asset,'assets')
         asset.label=asset.display_name or 'Untitled asset'
-        asset.cover_url=cover_url(request,artist,asset)
+        asset.cover_url=asset_preview(artist,asset)
         asset.available=bool(asset.current_version_id)
         asset.download_url=reverse('portal:asset-media',args=[artist.pk,asset.pk,'download']) if asset.available else ''
         result.append(asset)
@@ -247,7 +304,7 @@ def asset_list(request,artist):
         ordering={'newest':('-updated_at','pk'),'name':('display_name','pk'),'type':('category_sort','display_name','pk'),'-type':('-category_sort','display_name','pk'),'visibility':('visibility','display_name','pk'),'-visibility':('-visibility','display_name','pk')}
         objects=objects.order_by(*ordering[sort])
     page=Paginator(objects,30).get_page(request.GET.get('page'))
-    rows=list(page) if shared else [dict(label=label(obj),detail_url=reverse('portal:detail',args=[artist.pk,'assets',obj.pk]),subtitle=obj.mime_type or 'File reference',cover_url=cover_url(request,artist,obj),icon=asset_icon(obj),category_label=obj.get_category_display() or 'Uncategorized',visibility=obj.visibility,visibility_label=obj.get_visibility_display(),status='',shared=False) for obj in page]
+    rows=list(page) if shared else [dict(label=label(obj),detail_url=reverse('portal:detail',args=[artist.pk,'assets',obj.pk]),subtitle=obj.mime_type or 'File reference',cover_url=asset_preview(artist,obj),icon=asset_icon(obj),category_label=obj.get_category_display() or 'Uncategorized',visibility=obj.visibility,visibility_label=obj.get_visibility_display(),status='',shared=False) for obj in page]
     from urllib.parse import urlencode
     params={'q':query,'category':category,'sort':sort,'visibility':visibility}
     if shared:

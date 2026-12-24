@@ -1,11 +1,17 @@
 # Deploy the self-hosted daily scrapers
 
+See [dashboard and queue rollout](dashboard-rollout.md), [local performance](dashboard-performance.md)
+and [private reporting](private-reporting.md) for the opt-in working tree changes.
+Earlier dated deployment evidence does not establish their production status.
+
 Updated locally **2026-10-29** for Spotify, Apple Music, YouTube, SoundCloud,
 TikTok and Instagram. Shazam and Musixmatch collection are retired; historical evidence remains stored. **Deezer and Boomplay are excluded.**
 This replaces the Omkar-hosted requests when the new cron image is selected.
 The web service, PostgreSQL and existing memberships/catalog remain in place.
-No additional Railway service, public endpoint, API subscription or database
-migration is required. Code is left for the user's manual review/commit/push.
+The original deployment described here preceded dashboard migrations. For the
+current checkout, run the additive migrations in the rollout guide before updating
+this service. Independent queue services are optional. Do not point a bare Celery
+worker at the collection queues. Use the --worker supervisor mode after cron drains.
 
 ## What is implemented
 

@@ -123,3 +123,57 @@ class PlaylistAppearance(UUIDTimestamped):
     def save(self, *args, **kwargs):
         self.full_clean()
         return super().save(*args, **kwargs)
+
+
+class DashboardSnapshot(UUIDTimestamped):
+    """One durable refresh request and last successful projection per scope."""
+    scope = models.CharField(max_length=100, unique=True)
+    version = models.PositiveIntegerField(default=0)
+    payload = models.JSONField(default=dict)
+    published_at = models.DateTimeField(null=True)
+    build_token = models.UUIDField(null=True)
+    history_days = models.PositiveSmallIntegerField(default=0)
+    dirty = models.BooleanField(default=True)
+    revoked = models.BooleanField(default=False)
+
+
+class ReportAccount(UUIDTimestamped):
+    """One reviewed provider account belongs to exactly one customer."""
+    artist = models.ForeignKey("artists.Artist", on_delete=models.PROTECT)
+    job = models.OneToOneField("provenance.SyncJob", on_delete=models.PROTECT)
+    provider = models.CharField(max_length=20, choices=[("ga4","GA4"), ("meta-ads","Meta Ads")])
+    external_id = models.CharField(max_length=64)
+    timezone = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["provider", "external_id"], name="report_account_identity")]
+
+
+class CampaignLink(UUIDTimestamped):
+    account = models.ForeignKey(ReportAccount, on_delete=models.PROTECT)
+    ad_id = models.CharField(max_length=64)
+    fanlink = models.ForeignKey("publishing.FanlinkPage", on_delete=models.PROTECT)
+    post = models.ForeignKey("catalog.PlatformObject", null=True, on_delete=models.PROTECT)
+    creative_id = models.CharField(max_length=64, blank=True)
+    utm_campaign = models.CharField(max_length=200, blank=True)
+    approved = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["account","ad_id"], name="ad_link_identity")]
+
+
+class DailySummary(UUIDTimestamped):
+    """Rebuildable reporting grain. One winning observation per object and day."""
+    artist = models.ForeignKey("artists.Artist", on_delete=models.CASCADE)
+    day = models.DateField()
+    platform_object = models.ForeignKey("catalog.PlatformObject", on_delete=models.PROTECT)
+    metric = models.CharField(max_length=64)
+    observation = models.ForeignKey(MetricObservation, on_delete=models.PROTECT)
+    delta = models.DecimalField(max_digits=24, decimal_places=6, null=True)
+    reset = models.BooleanField(default=False)
+    current = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["artist", "day", "platform_object", "metric"],
+                                                name="daily_object_metric")]
+        permissions = [("view_financial_reports", "View assigned private financial reports")]

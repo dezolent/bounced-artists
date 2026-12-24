@@ -4,7 +4,8 @@ Endpoint schemas were checked against the public playground contract, 2026-10-23
 Pagination always reconstructs a fixed request path; returned links are evidence.
 """
 from .http import CollectionError
-from .providers import Collected, failure, identifier, pages, profile_locator
+from .providers import Collected, failure, identifier, profile_locator
+from .checkpoints import Progress, social_pages
 
 
 TIKTOK_VIDEO_FIELDS = {
@@ -91,7 +92,7 @@ def _receipt(fetch, path, key, locator, *, identity=None, response_id=None, **pa
     """Keep TikTok receipts distinct from other providers sharing these paths."""
     endpoint = "tiktok-" + path.strip("/").replace("/", "-")
     try:
-        for page, response, items in pages(lambda **p: fetch(path, **p), key, cursor=True, **params):
+        for page, response, items in social_pages(fetch, endpoint, path, locator, key, params):
             if identity is not None and "user" in response and not _matches_identity(response["user"], identity):
                 raise CollectionError("profile_identity_mismatch")
             if response_id is not None:
@@ -144,12 +145,18 @@ def collect_tiktok(locator, fetch, *, music_ids=(), is_artist_music=None):
             continue
         accepted.add(music_id)
         music[music_id] = None
+    progress = getattr(fetch, "progress", None)
+    state = progress.state if isinstance(progress, Progress) else {}
+    music.update(dict.fromkeys(state.get("sounds", [])))
     seen_videos = set()
 
     def discover_music(payload):
         sound = payload.get("music")
         if isinstance(sound, dict) and sound.get("id") not in (None, ""):
-            music.setdefault(identifier(sound["id"]), None)
+            sound_id = identifier(sound["id"])
+            music.setdefault(sound_id, None)
+            if sound_id not in state.setdefault("sounds", []):
+                state["sounds"].append(sound_id)
 
     def own_video(payload, endpoint):
         if not _public_video(payload) or not _matches_identity(payload.get("author"), profile):
@@ -214,7 +221,7 @@ def collect_tiktok(locator, fetch, *, music_ids=(), is_artist_music=None):
                 for payload in videos:
                     yield from own_video(payload, video_row.endpoint)
 
-    for music_id in music:
+    for music_id in (progress.music(music) if isinstance(progress, Progress) else music):
         try:
             payload = fetch("/music/details", music=music_id)
             if str(payload.get("id")) != music_id:

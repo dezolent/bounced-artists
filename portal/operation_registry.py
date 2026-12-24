@@ -28,9 +28,9 @@ class Operation:
     @property
     def note(self):
         if self.label.startswith('analytics.') and self.label != 'analytics.metricdefinition':
-            return 'Observed analytics are preserved evidence. Daily public platform collection is available through the collector command; report processing and audio analysis workers are not implemented.'
+            return 'Observed analytics are preserved evidence. Daily public platform collection is available through the collector command; private reporting is available for supported sources.'
         if self.label in {'provenance.syncrun','catalog.platformavailability'}:
-            return 'Collector-generated evidence is read only. Daily public platform runs are managed by the collector command; no run can be started or marked complete here.'
+            return 'Collector-generated evidence is read only. Use Collection health to request a retry. Run receipts cannot be edited.'
         if self.label in {'publishing.publicationoutbox','publishing.websitepublication'}:
             return 'Publication delivery records are read only. Preparing or approving content does not confirm deployment; no delivery worker is implemented.'
         if self.label.startswith('publishing.approved') or self.label == 'publishing.websiteapprovedstate':
@@ -102,6 +102,7 @@ DISPLAY = {
     'events.eventsource': ('created_at', 'updated_at', 'event', 'service', 'external_id', 'last_seen_at', 'source_status'),
     'events.ticketoffer': ('created_at', 'updated_at', 'event', 'event_source', 'url', 'offer_type', 'status'),
     'provenance.connection': ('created_at', 'updated_at', 'organization', 'artist', 'service', 'auth_type', 'status', 'expires_at'),
+    'provenance.collectionbudget': ('provider', 'window', 'requests', 'resume_at'),
     'provenance.syncjob': ('created_at', 'updated_at', 'connection', 'job_type', 'schedule', 'next_run_at', 'enabled'),
     'provenance.syncrun': ('created_at', 'updated_at', 'sync_job', 'status', 'started_at', 'finished_at'),
     'provenance.sourcerecord': ('created_at', 'updated_at', 'organization', 'sync_run', 'service', 'collector', 'collection_method', 'parser_version', 'object_type', 'external_id', 'payload_hash', 'private_asset', 'observed_at', 'expires_at'),
@@ -122,6 +123,10 @@ DISPLAY = {
     'publishing.websiteapprovedstate': ('active_revision', 'approved_slug'),
     'publishing.approvedartwork': ('revision', 'version', 'public_id'),
     'analytics.metricdefinition': ('created_at', 'updated_at', 'service', 'code', 'unit', 'aggregation_rule', 'period_type', 'definition_version'),
+    'analytics.dashboardsnapshot': ('created_at', 'updated_at', 'scope', 'version', 'published_at', 'dirty', 'revoked'),
+    'analytics.reportaccount': ('job', 'provider', 'timezone'),
+    'analytics.campaignlink': ('account', 'fanlink', 'post', 'approved'),
+    'analytics.dailysummary': ('artist', 'day', 'platform_object', 'metric', 'current', 'reset'),
     'analytics.metricseries': ('created_at', 'updated_at', 'organization', 'metric_definition', 'platform_object', 'dimensions_hash', 'source_method'),
     'analytics.metricobservation': ('created_at', 'updated_at', 'series', 'period_start', 'period_end', 'observed_at', 'value', 'source_record', 'revision', 'quality_status'),
     'analytics.reportimport': ('created_at', 'updated_at', 'artist', 'service', 'asset', 'file_hash', 'report_type', 'coverage_start', 'coverage_end', 'status'),

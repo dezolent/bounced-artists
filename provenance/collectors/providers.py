@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from django.utils import timezone
 
+from .checkpoints import Continuation, social_pages
 from .http import CollectionError, SpotifyClient, omkar_client, rapid_audio_client, safe_error_code
 
 PLATFORMS = {"spotify", "soundcloud", "apple-music", "youtube", "instagram", "tiktok"}
@@ -108,6 +109,8 @@ def failure(endpoint, external_id, error):
     # Budget exhaustion is invocation-wide; an invalid credential cannot improve
     # by trying every item in the same provider account.
     code = safe_error_code(error)
+    if isinstance(error, Continuation):
+        raise error
     if code in {"request_limit", "job_request_limit", "time_limit", "job_time_limit", "missing_omkar_credentials", "invalid_request_path"}:
         raise error
     return Collected(endpoint + "-unavailable", "collection", external_id,
@@ -131,13 +134,23 @@ def detail(fetch, path, endpoint, kind, external_id, **params):
     except CollectionError as exc:
         yield failure(endpoint, external_id, exc)
     else:
+        if endpoint in {"video-details", "post-details"}:
+            if not isinstance(payload, dict):
+                yield failure(endpoint, external_id, CollectionError("invalid_response_shape"))
+                return
+            body = payload.get("video", {}) if endpoint == "video-details" else payload
+            if not isinstance(body, dict) or str(body.get("id")) != external_id:
+                yield failure(endpoint, external_id, CollectionError("profile_identity_mismatch"))
+                return
         yield Collected(endpoint, kind, external_id, payload)
 
 
 def collection(fetch, path, key, locator, *, cursor=False, **params):
     endpoint = path.strip("/").replace("/", "-")
     try:
-        for page, response, items in pages(lambda **p: fetch(path, **p), key, cursor=cursor, **params):
+        iterator = (social_pages(fetch, endpoint, path, locator, key, params) if cursor else
+                    pages(lambda **p: fetch(path, **p), key, **params))
+        for page, response, items in iterator:
             yield Collected(endpoint, "collection", f"{locator}:{page}", response), items
     except CollectionError as exc:
         # This branch is incomplete, but independent collections can continue.
@@ -345,8 +358,10 @@ def collect_youtube(locator, fetch):
                 if video_id not in seen:
                     seen.add(video_id)
                     yield from detail(fetch, "/videos/details", "video-details", "video", video_id, video=video_id)
-    for row, _ in collection(fetch, "/channels/playlists", "playlists", channel_id, cursor=True, channel=channel_id):
+    for row, playlists in collection(fetch, "/channels/playlists", "playlists", channel_id, cursor=True, channel=channel_id):
         yield row
+        for _ in playlists:
+            pass
 
 
 def collect_instagram(locator, fetch):
@@ -411,7 +426,7 @@ def cached_fetch(fetch, reuse, *, official=False, platform=""):
     return get
 
 
-def collect(platform, locator, budget, *, reuse=None, music_ids=(), is_artist_music=None, catalog_seeds=(), seed_finished=None, feature_access=None, reserve_request=None):
+def collect(platform, locator, budget, *, reuse=None, music_ids=(), is_artist_music=None, catalog_seeds=(), seed_finished=None, feature_access=None, reserve_request=None, progress=None):
     if platform in {"shazam", "musixmatch"}:
         raise CollectionError("unsupported_platform")
     if platform == "spotify-audio-features":
@@ -422,6 +437,8 @@ def collect(platform, locator, budget, *, reuse=None, music_ids=(), is_artist_mu
     fetch = omkar_client(platform, budget)
     if reuse is not None:
         fetch = cached_fetch(fetch, reuse, platform=platform)
+    if progress is not None:
+        fetch.progress = progress
     if platform == "tiktok":
         from .tiktok import collect_tiktok
         return collect_tiktok(locator, fetch, music_ids=music_ids, is_artist_music=is_artist_music)

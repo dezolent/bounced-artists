@@ -24,6 +24,9 @@ class Connection(UUIDTimestamped):
 
 
 class SyncJob(UUIDTimestamped):
+    lease_token = models.UUIDField(null=True, editable=False)
+    lease_until = models.DateTimeField(null=True, editable=False)
+    claimed_at = models.DateTimeField(null=True, editable=False)
     connection = models.ForeignKey(Connection, on_delete=models.CASCADE)
     job_type = models.CharField(max_length=40)
     schedule = models.CharField(max_length=100, blank=True)
@@ -33,6 +36,7 @@ class SyncJob(UUIDTimestamped):
 
 
 class SyncRun(UUIDTimestamped):
+    lease_token = models.UUIDField(null=True, editable=False)
     sync_job = models.ForeignKey(SyncJob, on_delete=models.CASCADE)
     status = models.CharField(max_length=20, choices=[("pending", "Pending"), ("running", "Running"), ("succeeded", "Succeeded"), ("failed", "Failed")], default="pending")
     started_at = models.DateTimeField(null=True, blank=True)
@@ -170,3 +174,10 @@ class ReviewCandidate(UUIDTimestamped):
     def save(self, *args, **kwargs):
         self.full_clean()
         return super().save(*args, **kwargs)
+
+
+class CollectionBudget(UUIDTimestamped):
+    provider = models.CharField(max_length=48, unique=True)
+    window = models.DateField(null=True)
+    requests = models.PositiveIntegerField(default=0)
+    resume_at = models.DateTimeField(null=True)

@@ -34,15 +34,18 @@ PROFILE_KINDS = {"artist", "user", "channel"}
 ARTIST_FIELD = "source_record__sync_run__sync_job__connection__artist_id"
 FIELDS = ("id", "series_id", "value", "revision", "period_start", "observed_at", ARTIST_FIELD,
           "series__platform_object_id", "series__platform_object__object_type", "series__platform_object__external_id",
-          "series__metric_definition__service__slug", "series__metric_definition__code", "series__dimensions_json")
+          "series__metric_definition__service__slug", "series__metric_definition__code", "series__dimensions_json", "series__metric_definition__aggregation_rule")
 
 
 def _measurement(row):
     dims = row["series__dimensions_json"] or {}
-    if any(k != "scope" and v not in (None, "") for k, v in dims.items()):
+    if not isinstance(dims, dict) or dims.get("scope", "public") != "public" or any(k != "scope" and v not in (None, "") for k, v in dims.items()):
         return None  # City/country slices must not inflate an account counter.
     kind, code = row["series__platform_object__object_type"], row["series__metric_definition__code"]
     platform = row["series__metric_definition__service__slug"]
+    rule = row.get("series__metric_definition__aggregation_rule")
+    if rule == "rolling" and code != "monthly_listeners":
+        return None
     if kind in PROFILE_KINDS:
         if platform == "tiktok" and kind == "user":
             if code == "like_count":
@@ -133,10 +136,7 @@ def _history(rows, current, platform):
     return history, points, delta
 
 
-def dashboard_for(user, artist, *, portfolio=False):
-    portfolio = bool(portfolio and user.is_staff and user.is_active)
-    available = artists_for(user)
-    artists = list(collection_artists().filter(pk__in=available.values("pk"))) if portfolio else list(available.filter(pk=artist.pk))
+def platform_inputs(artists):
     scope = Q(pk__in=[])
     run_scope = Q(pk__in=[])
     for item in artists:
@@ -146,6 +146,18 @@ def dashboard_for(user, artist, *, portfolio=False):
     sources = SourceRecord.objects.filter(scope, sync_run__sync_job__job_type="daily_public_platform",
         service__slug__in=PLATFORMS, collector__in=["omkar", "spotify-web-api"],
         service_id=F("sync_run__sync_job__connection__service_id"))
+    allowed = {
+        "spotify": ("artist-details","track-details","album-details","spotify-track"),
+        "soundcloud": ("user-details","track-details"),
+        "apple-music": ("artist-details","album-details","song-details"),
+        "youtube": ("channel-details","video-details"),
+        "instagram": ("user-profile","post-details","post-list-item"),
+        "tiktok": ("tiktok-user","tiktok-video","tiktok-music","tiktok-usage-video"),
+    }
+    endpoints = Q(pk__in=[])
+    for platform, names in allowed.items():
+        endpoints |= Q(service__slug=platform,object_type__in=names)
+    sources = sources.filter(endpoints)
     identity = Q(pk__in=[])
     for endpoint, kind in KINDS.items():
         identity |= Q(source_record__object_type=endpoint, series__platform_object__object_type=kind)
@@ -153,8 +165,18 @@ def dashboard_for(user, artist, *, portfolio=False):
         series__organization_id=F("source_record__organization_id"),
         series__platform_object__service_id=F("source_record__service_id"),
         series__platform_object__external_id=F("source_record__external_id"),
-        series__metric_definition__service_id=F("source_record__service_id"), series__metric_definition__unit="count")
+        series__metric_definition__service_id=F("source_record__service_id"), series__metric_definition__unit="count",
+        series__metric_definition__period_type="daily_snapshot",
+        series__metric_definition__aggregation_rule__in=["gauge", "cumulative", "rolling"])
     observations = observations.filter(identity)
+    return observations, sources, run_scope
+
+
+def dashboard_for(user, artist, *, portfolio=False):
+    portfolio = bool(portfolio and user.is_staff and user.is_active)
+    available = artists_for(user)
+    artists = list(collection_artists().filter(pk__in=available.values("pk"))) if portfolio else list(available.filter(pk=artist.pk))
+    observations, sources, run_scope = platform_inputs(artists)
     current_rows = list(observations.order_by("series_id", ARTIST_FIELD, "-period_start", "-revision", "-observed_at", "-id").distinct("series_id", ARTIST_FIELD).values(*FIELDS))
     daily_rows = list(observations.filter(period_start__gte=timezone.now() - timedelta(days=30)).order_by(
         "series_id", ARTIST_FIELD, "period_start", "-revision", "-observed_at", "-id").distinct("series_id", ARTIST_FIELD, "period_start").values(*FIELDS))
@@ -177,6 +199,9 @@ def dashboard_for(user, artist, *, portfolio=False):
         "sync_job__connection__artist", "sync_job__connection__service").order_by(
         "sync_job__connection__artist_id", "sync_job__connection__service_id", "-created_at", "-id").distinct(
         "sync_job__connection__artist_id", "sync_job__connection__service_id"))
+    successes = dict(SyncRun.objects.filter(run_scope, sync_job__job_type="daily_public_platform",
+        status="succeeded").values("sync_job__connection__service__slug").annotate(
+            last=Max("finished_at")).values_list("sync_job__connection__service__slug", "last"))
     platforms = []
     for slug, name in PLATFORMS.items():
         metrics = _totals({key: value for key, value in current.items() if key[0] == slug})
@@ -192,7 +217,8 @@ def dashboard_for(user, artist, *, portfolio=False):
                                "albums": len({r["external_id"] for r in items if KINDS[r["object_type"]] == "album"})},
             "metrics": metrics, "display_metrics": [v for v in metrics.values() if v["value"] is not None],
             "items": len({(KINDS[r["object_type"]], r["external_id"]) for r in items}),
-            "latest": latest, "stale": bool(latest and latest < timezone.now() - timedelta(hours=48)), "state": state,
+            "attempt": max((r.started_at for r in runs if r.started_at), default=None),
+            "success": successes.get(slug), "latest": latest, "stale": bool(latest and latest < timezone.now() - timedelta(hours=48)), "state": state,
             "history": history, "points": points, "delta": delta, "limited": limited,
             "insights_url": reverse("portal:insights", args=[artist.pk]) + "?platform=" + slug})
     artist_summaries = []

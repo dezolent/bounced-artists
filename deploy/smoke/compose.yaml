@@ -1,0 +1,60 @@
+# Disposable, no host ports and no internet route. Use a unique project name.
+x-app: &app
+  image: bounced-artists:test
+  network_mode: service:db
+  volumes: ["./:/smoke:ro"]
+  environment: &environment
+    PYTHONPATH: /smoke:/app
+    DJANGO_SETTINGS_MODULE: smoke_settings
+    CELERY_BROKER_URL: redis://broker:6379/0
+    ARTIST_SYNC_MODE: queue
+  depends_on:
+    db: {condition: service_healthy}
+    broker: {condition: service_started}
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: bounced_smoke
+      POSTGRES_USER: bounced_dev
+      POSTGRES_PASSWORD: bounced_dev
+    tmpfs: [/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bounced_dev", "-d", "bounced_smoke"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  broker:
+    image: redis:7.4-alpine
+    tmpfs: [/data]
+  setup:
+    <<: *app
+    command: ["sh", "-ec", "python manage.py migrate --noinput --verbosity 0 && python manage.py seed_artists && python manage.py seed_references && python manage.py verify_official_artist_links --apply && python manage.py configure_artist_sync --apply && python /smoke/check.py setup"]
+  collection:
+    <<: *app
+    image: bounced-collect:test
+    command: ["python", "/smoke/providers.py"]
+    cpus: 2
+    mem_limit: 2g
+    stop_grace_period: 75s
+  analytics:
+    <<: *app
+    command: ["sh", "scripts/queue.sh", "analytics"]
+    cpus: 1
+    mem_limit: 1g
+  beat:
+    <<: *app
+    command: ["sh", "scripts/queue.sh", "beat"]
+  check:
+    <<: *app
+    command: ["python", "/smoke/check.py", "check"]
+  cron:
+    <<: *app
+    image: bounced-collect:test
+    environment:
+      <<: *environment
+      ARTIST_SYNC_MODE: cron
+    command: ["python", "/smoke/providers.py", "cron"]
+networks:
+  default:
+    internal: true

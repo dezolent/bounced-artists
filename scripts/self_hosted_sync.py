@@ -77,7 +77,7 @@ def stop_children(children):
 
 
 def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT,
-                command=None, environment=None, ready_timeout=60, health_only=False):
+                command=None, environment=None, ready_timeout=60, health_only=False, worker=False):
     """Start all providers, verify imports/health, run the bounded existing sync."""
     environment = dict(os.environ if environment is None else environment)
     provider_python = provider_home / 'bin/python3.12'
@@ -96,6 +96,8 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
             if revision != source['revision'] or not (directory / 'LICENSE').is_file():
                 raise RuntimeFailure(f"Invalid pinned source: {source['platform']}")
             with socket.socket() as probe:
+                # Like the provider HTTP server, tolerate TIME_WAIT after a graceful restart.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 probe.bind(('127.0.0.1', source['port']))
         except (RuntimeFailure, OSError):
             if source['platform'] not in SOCIAL_PROVIDERS or health_only:
@@ -171,13 +173,27 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
         for source in all_sources:
             environment[f"ARTIST_SCRAPER_{source['platform'].upper()}_URL"] = f"http://127.0.0.1:{source['port']}"
             environment[f"ARTIST_SCRAPER_{source['platform'].upper()}_REVISION"] = source['revision']
+        if worker:
+            command = ['sh', 'scripts/queue.sh', 'collection']
         sync = subprocess.Popen(command or ['sh', 'scripts/sync_artist_platforms.sh'],
                                 cwd=APP_ROOT, env=environment, start_new_session=True)
         providers = list(children)
         children.append(sync)
+        next_health = time.monotonic()+30
+        failures = {}
         while sync.poll() is None:
+            probe = worker and time.monotonic() >= next_health
+            if probe:
+                next_health = time.monotonic()+30
             for index, child in enumerate(providers):
+                source = sources[index]
+                if probe and child is not None and source['platform'] not in unavailable:
+                    failures[index] = 0 if healthy(source['port'], source['revision']) else failures.get(index, 0)+1
+                    if failures[index] >= 3:
+                        raise RuntimeFailure(f"Provider unhealthy: {source['platform']}")
                 if child is not None and child.poll() is not None:
+                    if worker and source['platform'] not in unavailable:
+                        raise RuntimeFailure(f"Provider exited during collection: {source['platform']}")
                     if sources[index]['platform'] in SOCIAL_PROVIDERS:
                         unavailable.add(sources[index]['platform'])
                         continue
@@ -194,6 +210,13 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
         # Ignore a second termination signal while bounded cleanup is in progress.
         for signum in previous_handlers:
             signal.signal(signum, signal.SIG_IGN)
+        if worker and 'sync' in locals() and sync.poll() is None:
+            # Warm Celery shutdown before taking away its providers.
+            try:
+                sync.terminate()
+                sync.wait(timeout=60)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
         stop_children([child for child in children if child is not None])
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
@@ -203,9 +226,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--health-check-only', action='store_true',
                         help='Import and health-check providers without contacting platforms or the database.')
+    parser.add_argument('--worker', action='store_true', help='Supervise one private collection worker and its providers.')
     args = parser.parse_args()
     try:
-        return run_runtime(json.loads(MANIFEST.read_text()), health_only=args.health_check_only)
+        return run_runtime(json.loads(MANIFEST.read_text()), health_only=args.health_check_only, worker=args.worker)
     except (RuntimeFailure, OSError) as exc:
         # No exception details: upstream errors can contain credentials or payloads.
         detail = str(exc) if isinstance(exc, RuntimeFailure) else 'runtime_io_error'
