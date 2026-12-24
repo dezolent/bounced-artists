@@ -134,7 +134,10 @@ interrupted work. No broker runs on a dashboard request.
 
    Every scope must compare equal. A mismatch or concurrent input change requires
    another `--apply` and comparison before cutover. Switch DASHBOARD_SNAPSHOTS to
-   1 on web. Test member, revoked, missing-data and staff portfolio views,
+   1 on web. Once the web deployment finishes, run
+   `python manage.py rebuild_dashboards --compare` again in the newly deployed
+   web shell. Follow [dashboard recovery](#dashboard-recovery) if any scope
+   fails or still shows Preparing. Test member, revoked, missing-data and staff portfolio views,
    authenticated p95 and database load. Add cache separately if useful. Retain the
    finite cron image and schedule at this stage. It refreshes even after partial
    collections, then exits nonzero for incomplete runs. Missing rows queue one
@@ -172,6 +175,30 @@ interrupted work. No broker runs on a dashboard request.
    stale alerts, lease expiry, retries and memory before increasing concurrency.
    In queue mode provider failures are isolated. The legacy mode still runs
    streaming before social and keeps its strict final JSON summary and exit code.
+
+## Dashboard recovery
+
+If the portal shows “Preparing dashboard” after switching reads, wait for web
+deployment and any active collection to finish. In the **production
+bounced-artists-web** Railway SSH session, run
+
+```sh
+python manage.py rebuild_dashboards --apply --compare
+```
+
+This rebuilds derived snapshots from existing records. It does not fetch
+provider data. Expect `published equal` for each managed artist and the staff
+portfolio. Reload `/app/` and check the staff All view. No restart, Redis flush,
+report backfill or variable change is necessary. If a scope changed during
+the build, wait for writes to finish and retry. If mismatches persist, use the
+web rollback below and investigate the affected scope.
+
+Web revision `ecc595a` ran a redundant artist organization update on every
+deployment. PostgreSQL fired the statement trigger even with zero matching
+rows, revoking all dashboards. On that revision run recovery **after** the
+last web deployment. Removing the update prevents recurrence during unchanged
+seeds. An existing revocation still requires a rebuild. Never clear the
+revocation flag by hand, since permission changes also invalidate snapshots.
 
 ## Pause, drain and rollback
 

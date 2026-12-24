@@ -22,6 +22,41 @@ class SnapshotTests(TestCase):
     setUp = test_dashboard.DashboardTests.setUp
     observation = test_dashboard.DashboardTests.observation
 
+    def test_repeated_predeploy_preserves_published_dashboards(self):
+        def seed():
+            call_command("seed_artists", stdout=StringIO())
+            call_command("seed_references", stdout=StringIO())
+            call_command("verify_official_artist_links", apply=True, stdout=StringIO())
+
+        seed()
+        self.observation()
+        call_command("rebuild_dashboards", apply=True, compare=True, stdout=StringIO())
+        published = dict(DashboardSnapshot.objects.values_list("scope", "published_at"))
+        self.assertEqual(len(published), 4)
+        seed()  # Web runs this again when enabling the read switch.
+        self.assertFalse(DashboardSnapshot.objects.filter(revoked=True).exists())
+        self.assertFalse(DashboardSnapshot.objects.filter(dirty=True).exists())
+        self.assertEqual(dict(DashboardSnapshot.objects.values_list("scope", "published_at")), published)
+        for user, path in ((self.user, "/app/"), (self.staff, "/app/?metrics_scope=all")):
+            self.client.force_login(user)
+            response = self.client.get(path)
+            self.assertNotContains(response, "Preparing dashboard")
+            self.assertTrue(response.context["dashboard"]["has_data"])
+
+    def test_rebuild_and_compare_recovers_revoked_dashboards(self):
+        self.observation()
+        call_command("rebuild_dashboards", apply=True, stdout=StringIO())
+        self.artist.name = "Edited name"
+        self.artist.save(update_fields=["name"])
+        self.assertIsNone(snapshots.read(self.user, self.artist))
+        self.assertIsNone(snapshots.read(self.staff, None))
+
+        output = StringIO()
+        call_command("rebuild_dashboards", apply=True, compare=True, stdout=output)
+        self.assertEqual(output.getvalue().count("published equal"), 3)
+        self.assertTrue(snapshots.read(self.user, self.artist)["has_data"])
+        self.assertTrue(snapshots.read(self.staff, None)["has_data"])
+
     def test_miss_coalesces_and_read_cost_is_bounded(self):
         self.client.force_login(self.user)
         with patch("analytics.snapshots.project", side_effect=AssertionError):

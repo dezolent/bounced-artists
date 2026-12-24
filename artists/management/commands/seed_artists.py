@@ -9,7 +9,8 @@ class Command(BaseCommand):
     @transaction.atomic
     def handle(self, *args, **options):
         organization, _ = Organization.objects.get_or_create(slug="bounced-studio", defaults={"name": "Bounced Studio"})
-        Artist.objects.filter(organization__isnull=True).update(organization=organization)
+        # Migrations 0004/0005 backfilled and required organization. Even an
+        # empty UPDATE fires the statement trigger that revokes dashboards.
         created_count = 0
         for name, slug in (("Dezolent", "dezolent"), ("SRY4U", "sry4u"), ("Morbeato", "morbeato")):
             if Artist.objects.filter(bootstrap_key=slug).exists():
