@@ -100,8 +100,9 @@ claim exhaustive daily coverage or resumable pagination for the original six pro
    | `ARTIST_SYNC_REQUEST_LIMIT` | `24000` | Safety allowance per invocation, not a monthly API quota |
    | `ARTIST_SYNC_JOB_REQUEST_LIMIT` | `1000` | Per-profile allowance |
    | `ARTIST_SYNC_TIME_LIMIT` | `7200` | Two-hour cooperative invocation bound |
-   | `ARTIST_SYNC_JOB_TIME_LIMIT` | `300` | Five-minute cooperative per-job bound |
-   | `ARTIST_SYNC_JOB_LIMIT` | `250` | Maximum due jobs |
+   | `ARTIST_SYNC_JOB_TIME_LIMIT` | `300` | Cooperative seconds per batch |
+   | `ARTIST_SYNC_JOB_LIMIT` | `250` | Maximum starts, including follow-up batches |
+   | `ARTIST_SYNC_SOCIAL_ROUNDS` | `3` | Optional. One initial pass and up to two follow-ups. Set to 1 for the previous single pass. |
    | `ARTIST_SYNC_CATALOG_ENRICHMENT` | `1` | Enable missing Spotify audio-feature jobs |
 
    Existing explicit values take priority over supervisor defaults, so an old
@@ -160,6 +161,35 @@ loopback variables only to its sync subprocess, so invoking that command in a
 separate shell requires the same non-secret mode/URL configuration. Configuration
 errors never print URL credentials/secret values.
 
+## Verify a finite cron deployment
+
+For the December 25 recovery patch, keep the existing database, service
+variables and daily schedule. No new migrations or infrastructure are required.
+After review, let the web service deploy the reviewed revision first, then
+deploy that same revision to `bounced-artists-daily-sync` in production. Check
+the actual revision on each service. Keep the scraper Dockerfile
+`deploy/scrapers/Dockerfile`, start command `python scripts/self_hosted_sync.py`,
+one replica, schedule `0 9 * * *` UTC, restart policy Never and no pre-deploy
+command on the daily service. Do not overlap a running invocation with a manual
+run or enable a second scheduler.
+
+If dashboards need immediate refresh, use the
+[web recovery command](dashboard-rollout.md#dashboard-recovery) after the last
+web deployment. For the next scheduled run check the final `sync_finished`
+event for `failed`, `skipped` and `snapshot_failures` all zero. Also check
+`locked`, `social_blocked` and budget flags. Earlier `job_finished` errors
+remain on record after a successful continuation. `resumed_batches` counts
+additional attempts when present. Confirm the most recent receipt per job in
+staff Operations and compare the dashboard through dates with the run.
+
+Railway can show Crashed when the process exits nonzero after printing
+`Daily collection incomplete`. Inspect that summary before diagnosing a
+process failure. An absent summary needs investigation of the provider
+supervisor, deployment logs and resource usage. Do not raise all budgets or
+enable automatic restarts to clear a failed status. If additional batches are
+too expensive, set `ARTIST_SYNC_SOCIAL_ROUNDS=1` on the daily service and
+apply the change while idle. This preserves saved progress.
+
 ## If a provider fails
 
 Missing streaming imports/revisions/ports stop the batch before collection. Social
@@ -176,6 +206,11 @@ exception text. Login/IP failures stop repeated calls to that endpoint within th
 current job, after upstream has exhausted its own retries. Independent endpoints
 continue; the job still records incomplete coverage and fails. Ordinary HTTP
 400/404 and catalog identity mismatches retain their existing safeguards.
+For a verified public Instagram profile the adapter can reuse the pinned web
+reader on a mobile first-page connection failure or HTTP 5xx. It requires a
+nonempty response. This recovery does not apply to later cursors, denials,
+rate limits or unknown privacy. If posts remain unavailable, the job still
+fails. Inspect `endpoint_errors` separately from the Reels coverage limit.
 After a social endpoint exhausts its HTTP 429 retries, the client avoids further
 calls to that endpoint for the current job; the incomplete job remains eligible
 for a later retry. YouTube video descriptions can attach an existing song when

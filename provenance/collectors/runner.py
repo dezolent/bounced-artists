@@ -50,9 +50,44 @@ def run_streaming_services(jobs, run_job):
     return all(run_job(job) for job in jobs)
 
 
-def run_social_media(jobs, run_job):
-    """Run the selected social jobs in priority order."""
-    return all(run_job(job) for job in jobs)
+def run_social_media(jobs, run_job, *, rounds, slots, request_limit, total_budget, summary):
+    """Finish the first pass before revisiting only advancing, incomplete profiles."""
+    pending = [(job, request_limit, None) for job in jobs]
+    for batch in range(rounds):
+        following = []
+        for job, remaining, ready_at in pending:
+            if slots <= 0 or (batch and total_budget.used >= total_budget.limit):
+                return
+            if ready_at and timezone.now() < ready_at:
+                continue  # Never sleep through a provider outage.
+            slots -= 1
+            run = run_job(job, remaining, resume=bool(batch))
+            if summary.get("time_limit_reached"):
+                return
+            if run is None:  # No longer eligible, paused or throttled.
+                continue
+            if batch:
+                # The summary counts final job outcomes. All earlier failed
+                # SyncRun receipts and their endpoint causes remain immutable.
+                summary["failed"] -= 1
+                summary["resumed_batches"] = summary.get("resumed_batches", 0) + 1
+            counts = run.counts_json
+            remaining -= counts["requests"]
+            if not counts["advanced"] or remaining <= 0 or counts["outcome"] not in {"partial", "continuation"}:
+                continue
+            causes = {code for errors in counts["endpoint_errors"].values() for code in errors}
+            causes.add(run.error_summary)
+            if not causes <= {"batch_limit", "job_time_limit", "provider_upstream_error"}:
+                continue
+            ready_at = None
+            if "provider_upstream_error" in causes:
+                if batch:
+                    continue
+                ready_at = run.finished_at + timedelta(seconds=30)
+            following.append((job, remaining, ready_at))
+        if not following:
+            break
+        pending = following
 
 
 def reserve_audio_request(organization_id):
@@ -338,11 +373,12 @@ def eligible_job(pk, *, force=False):
 
 def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_limit=300,
                 force=False, progress=None, feature_access=None, queued=False):
+    """Return the durable receipt, or None when no attempt could start."""
     try:
         total_budget.check_time()
     except CollectionError:
         summary["time_limit_reached"] = True
-        return False
+        return None
     budget = Budget(job_request_limit, parent=total_budget, seconds=job_time_limit)
     from .policy import is_throttled, reserve_attempt
     lease = job.lease_token
@@ -351,7 +387,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         raise CollectionError("lease_lost")
     if not job or is_throttled(enrichment_platform(job)):
         summary["skipped"] += 1
-        return True
+        return None
     platform = enrichment_platform(job)
     if queued:
         budget.reserve = lambda: reserve_attempt(platform)
@@ -361,7 +397,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         link = None
     if not link:
         summary["skipped"] += 1
-        return True
+        return None
     started = timezone.now()
     fingerprint = profile_fingerprint(enrichment_platform(job), link.url)
     reuse = retry_snapshots(job, started, force, fingerprint=fingerprint)
@@ -382,7 +418,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     seed_cursor = ""
     seeds_processed = 0
     endpoint_errors = {}
-    provider_limits = {}
+    provider_limits = checkpoint.state.setdefault("provider_limits", {}) if checkpoint else {}
     before = budget.used
     job_started_at = time.monotonic()
     persist_seconds = 0.0
@@ -392,6 +428,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         return {"outcome":outcome, "http_retries":budget.retries,
                 "retry_count":job.cursor_json.get("retry_count", 0),
                 "processed":checkpoint.state["processed"] if checkpoint else None,
+                "advanced":bool(checkpoint and checkpoint.advanced),
                 "window":checkpoint.state["window"] if checkpoint else None,
                 "profile_fingerprint": fingerprint, "scraper_backend":backend.mode, "backend_identity":backend.identity, "scraper_revision":backend.revision, "catalog_seed_count":seed_count, "catalog_seed_cursor":seed_cursor, "catalog_seeds_processed":seeds_processed, "snapshots_created": count, "snapshots_reused": reuse.hits,
                 "rows_seen": rows_seen, "requests": budget.used - before,
@@ -520,9 +557,12 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     emit("job_finished")
     summary["failed" if error else "succeeded"] += 1
     summary["snapshots"] += count
-    return True
+    return run
 
-def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artist=None, force=False, progress=None, time_limit=7200, job_time_limit=300):
+def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artist=None, force=False,
+            progress=None, time_limit=7200, job_time_limit=300, social_rounds=1):
+    if not 1 <= social_rounds <= 6:
+        raise CollectionError("invalid_social_rounds")
     if not 1 <= job_limit <= 10000:
         raise CollectionError("invalid_job_limit")
     total_budget = Budget(request_limit, seconds=time_limit)
@@ -557,17 +597,22 @@ def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artis
             summary["job_limit_reached"] = True
             if len(streaming) > job_limit:
                 summary["social_blocked"] = True
-        def run_job(job):
+        def run_job(job, remaining=job_request_limit, *, resume=False):
             return execute_job(job, summary=summary, total_budget=total_budget,
-                job_request_limit=job_request_limit, job_time_limit=job_time_limit,
-                force=force, progress=progress, feature_access=feature_access)
+                job_request_limit=remaining, job_time_limit=job_time_limit,
+                force=force and not resume, progress=progress, feature_access=feature_access)
 
-        streaming_complete = run_streaming_services(streaming[:job_limit], run_job)
+        def run_streaming(job):
+            run_job(job)
+            return not summary.get("time_limit_reached")
+
+        streaming_complete = run_streaming_services(streaming[:job_limit], run_streaming)
         if not streaming_complete or len(streaming) > job_limit or summary["failed"] or summary["skipped"]:
             summary["social_blocked"] = bool(social)
         else:
             remaining = max(0, job_limit - len(streaming))
-            run_social_media(social[:remaining], run_job)
+            run_social_media(social[:remaining], run_job, rounds=social_rounds, slots=remaining,
+                             request_limit=job_request_limit, total_budget=total_budget, summary=summary)
         summary["requests"] = total_budget.used
         return summary
     finally:

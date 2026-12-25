@@ -172,7 +172,8 @@ def platform_inputs(artists):
     return observations, sources, run_scope
 
 
-def dashboard_for(user, artist, *, portfolio=False):
+def dashboard_data(user, artist, *, portfolio=False):
+    """Build dashboard inputs without rendering links or loading a static manifest."""
     portfolio = bool(portfolio and user.is_staff and user.is_active)
     available = artists_for(user)
     artists = list(collection_artists().filter(pk__in=available.values("pk"))) if portfolio else list(available.filter(pk=artist.pk))
@@ -211,26 +212,45 @@ def dashboard_for(user, artist, *, portfolio=False):
         limited = any(r.counts_json.get("provider_limits") for r in runs)
         state = "Incomplete" if any(r.status == "failed" for r in runs) else "Collecting" if any(r.status == "running" for r in runs) else "Provider limited" if limited else "Updated" if runs and all(r.status == "succeeded" for r in runs) else "Not collected"
         history, points, delta = _history(daily_rows, current, slug)
-        platforms.append({"slug": slug, "name": name, "logo_url": brand_logo(slug, "social") or brand_logo(slug),
+        platforms.append({"slug": slug, "name": name,
             "color": PLATFORM_COLORS[slug],
             "catalog_counts": {"tracks": len({r["external_id"] for r in items if KINDS[r["object_type"]] == "track"}),
                                "albums": len({r["external_id"] for r in items if KINDS[r["object_type"]] == "album"})},
-            "metrics": metrics, "display_metrics": [v for v in metrics.values() if v["value"] is not None],
+            "metrics": metrics,
             "items": len({(KINDS[r["object_type"]], r["external_id"]) for r in items}),
             "attempt": max((r.started_at for r in runs if r.started_at), default=None),
-            "success": successes.get(slug), "latest": latest, "stale": bool(latest and latest < timezone.now() - timedelta(hours=48)), "state": state,
-            "history": history, "points": points, "delta": delta, "limited": limited,
-            "insights_url": reverse("portal:insights", args=[artist.pk]) + "?platform=" + slug})
+            "success": successes.get(slug), "latest": latest, "state": state,
+            "history": history, "points": points, "delta": delta, "limited": limited})
     artist_summaries = []
     if portfolio:
         for item in artists:
             values = _totals(_current([r for r in current_rows if r[ARTIST_FIELD] == item.pk]))
-            artist_summaries.append({"artist": item, "metrics": [values[k] for k in HEADLINES],
-                "url": reverse("portal:overview") + f"?artist={item.pk}",
-                "insights_url": reverse("portal:insights", args=[item.pk])})
+            artist_summaries.append({"artist": item, "metrics": [values[k] for k in HEADLINES]})
     return {"portfolio": portfolio, "artist_count": len(artists), "artist_summaries": artist_summaries,
-        "headline": {k: totals[k] for k in HEADLINES}, "headline_cards": [totals[k] for k in HEADLINES],
+        "headline": {k: totals[k] for k in HEADLINES},
         "platforms": platforms, "has_data": any(r["value"] is not None for r in totals.values()),
-        "latest": max((r["last"] for r in metadata), default=None), "has_incomplete": any(r.status == "failed" for r in latest_runs),
-        "all_url": reverse("portal:overview") + f"?artist={artist.pk}&metrics_scope=all",
-        "artist_url": reverse("portal:overview") + f"?artist={artist.pk}"}
+        "latest": max((r["last"] for r in metadata), default=None), "has_incomplete": any(r.status == "failed" for r in latest_runs)}
+
+
+def present_dashboard(data, artist, *, portfolio):
+    root = reverse("portal:overview")
+    links = {"all_url": f"{root}?artist={artist.pk}&metrics_scope=all", "artist_url": f"{root}?artist={artist.pk}"}
+    if not data:
+        return dict(links, preparing=True, portfolio=portfolio)
+    data.update(links, headline_cards=[data["headline"][code] for code in HEADLINES])
+    for row in data["artist_summaries"]:
+        pk = row["artist"].pk
+        row.update(url=f"{root}?artist={pk}", insights_url=reverse("portal:insights", args=[pk]))
+    for item in data["platforms"]:
+        slug = item["slug"]
+        item.update(insights_url=reverse("portal:insights", args=[artist.pk])+"?platform="+slug,
+                    logo_url=brand_logo(slug, "social") or brand_logo(slug),
+                    stale=bool(item["latest"] and item["latest"] < timezone.now()-timedelta(hours=48)),
+                    display_metrics=[item["metrics"][k] for k in LABELS if k in item["metrics"]
+                                     and item["metrics"][k]["value"] is not None])
+    return data
+
+
+def dashboard_for(user, artist, *, portfolio=False):
+    data = dashboard_data(user, artist, portfolio=portfolio)
+    return present_dashboard(data, artist, portfolio=data["portfolio"])

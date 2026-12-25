@@ -53,7 +53,7 @@ def schedule(job, platform, error, checkpoint, budget, queued, count):
             cursor.pop(key, None)
         job.next_run_at = tomorrow
         return "complete"
-    advanced = checkpoint and checkpoint.state["processed"] > checkpoint.start
+    advanced = checkpoint and checkpoint.advanced
     if checkpoint:
         cursor["continuation"] = checkpoint.state
     retries = 0 if advanced else cursor.get("retry_count", 0)+1

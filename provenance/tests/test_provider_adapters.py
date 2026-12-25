@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 class UpstreamError(Exception):
@@ -57,6 +57,39 @@ class ProviderAdapterTests(TestCase):
             self.assertEqual(result, {'error': code, 'error_code': code})
             self.assertNotIn('secret', json.dumps(result))
         self.assertEqual(json.loads(routes.call('users/reels', lambda: {'reels': []})), {'reels': []})
+
+    def test_public_post_transport_recovery_excludes_denials_private_accounts_and_cursors(self):
+        module = self.adapters()
+        transport = SimpleNamespace(InstagramBlocked=Blocked, InstagramGated=Gated,
+                                    InstagramUpstreamError=UpstreamError)
+        user = {"username":"collector", "is_private":False}
+        mobile = Mock(side_effect=UpstreamError("HTTP 502 on feed"))
+        page = ([{"id":"1"}], "next", True)
+        web = Mock(return_value=page)
+        users = SimpleNamespace(_app_posts=mobile, _web_posts=web)
+        routes = self.routes()
+        routes.get_posts = lambda: users._app_posts(user, None)
+        with patch.object(module.importlib, "import_module", side_effect=[transport, users]):
+            module.install("instagram", routes)
+        self.assertEqual(routes.get_posts(), page)
+        web.assert_called_once_with(user, None)
+        for profile, cursor, error in (
+            (user, "existing", UpstreamError("HTTP 502 on feed")),
+            (dict(user, is_private=True), None, UpstreamError("HTTP 500 on feed")),
+            (user, None, Gated("login")), (user, None, Blocked("HTTP 429")),
+            (user, None, UpstreamError("invalid response")),
+        ):
+            mobile.side_effect = error
+            with self.assertRaises(type(error)):
+                users._app_posts(profile, cursor)
+        self.assertEqual(web.call_count, 1)
+        mobile.side_effect = UpstreamError("request failed: private text")
+        web.return_value = ([], None, False)
+        with self.assertRaises(UpstreamError):
+            routes.get_posts()
+        web.side_effect = Blocked("private message")
+        denied = json.loads(routes.call("users/posts", routes.get_posts))
+        self.assertEqual(denied, {"error":"provider_blocked", "error_code":"provider_blocked"})
 
     def test_shared_lookup_reuse_is_bounded_and_does_not_cache_failures_or_mutations(self):
         module = self.adapters()

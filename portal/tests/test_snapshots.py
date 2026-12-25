@@ -22,6 +22,30 @@ class SnapshotTests(TestCase):
     setUp = test_dashboard.DashboardTests.setUp
     observation = test_dashboard.DashboardTests.observation
 
+    @override_settings(DEBUG=False)
+    def test_cron_needs_no_web_static_manifest(self):
+        self.observation()
+        with patch("catalog.brand_library.static", side_effect=ValueError("missing manifest")):
+            self.assertEqual(snapshots.refresh_pending(), 0)
+        self.assertEqual(DashboardSnapshot.objects.filter(dirty=False).count(), 3)
+        data, _ = snapshots.presentation(self.user, self.artist, False)
+        self.assertTrue(data["has_data"])
+        self.assertTrue(data["platforms"][0]["logo_url"])
+
+    def test_refresh_failure_is_sanitized_and_other_scopes_still_publish(self):
+        original = snapshots.project
+
+        def fail_one(artist):
+            if artist == self.artist:
+                raise ValueError("private input")
+            return original(artist)
+
+        with patch.object(snapshots, "project", fail_one), self.assertLogs("analytics.snapshots") as logs:
+            self.assertEqual(snapshots.refresh_pending(), 1)
+        self.assertIn("ValueError", logs.output[0])
+        self.assertNotIn("private input", logs.output[0])
+        self.assertEqual(DashboardSnapshot.objects.filter(dirty=False).count(), 2)
+
     def test_repeated_predeploy_preserves_published_dashboards(self):
         def seed():
             call_command("seed_artists", stdout=StringIO())

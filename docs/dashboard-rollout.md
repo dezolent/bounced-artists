@@ -78,9 +78,10 @@ and idempotent job configuration before starting Celery.
 | ARTIST_SYNC_MODE | Finite daily service uses cron. Queue services use queue. |
 | ARTIST_DISPATCH_PAUSED | Analytics dispatcher reads this. Use 1 while staging or draining, 0 to dispatch. |
 | ARTIST_CANARY_JOB | Analytics only. Optional one SyncJob UUID. Unset after canary. |
-| ARTIST_SYNC_JOB_LIMIT | Analytics dispatch cap per tick, or finite cron invocation limit. |
+| ARTIST_SYNC_JOB_LIMIT | Analytics dispatch cap per tick, or finite cron start limit including follow-ups. |
 | ARTIST_SYNC_REQUEST_LIMIT | Shared per UTC day in queue mode, per invocation in cron. Preserve the existing cap. |
-| ARTIST_SYNC_JOB_REQUEST_LIMIT, ARTIST_SYNC_JOB_TIME_LIMIT | Collection limits per job, including HTTP retries. Queued time capped at 400 seconds. |
+| ARTIST_SYNC_JOB_REQUEST_LIMIT, ARTIST_SYNC_JOB_TIME_LIMIT | Per-profile requests including retries across cron passes and elapsed seconds per batch. Queued time capped at 400 seconds. |
+| ARTIST_SYNC_SOCIAL_ROUNDS | Optional on finite cron only. Default 3 passes including the initial one. Set 1 to revert to a single pass. |
 | ARTIST_SYNC_TIME_LIMIT | Whole finite invocation deadline. |
 | ARTIST_SYNC_BATCH_ITEMS, ARTIST_SYNC_BATCH_PAGES | Social work per execution. Defaults 75 and 5 in queue, 750 and 50 in cron. |
 | ARTIST_RECENT_DAYS | Prioritize recent dated items within each page. Default 28. Set 0 for provider order. Older and undated items remain pending. |

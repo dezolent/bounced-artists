@@ -19,7 +19,9 @@ class Command(BaseCommand):
         parser.add_argument("--request-limit", type=int, default=18000, help="Total HTTP attempts, including retries and OAuth, per invocation.")
         parser.add_argument("--job-request-limit", type=int, default=1000, help="Maximum HTTP attempts per profile; keeps large accounts from exhausting the invocation budget.")
         parser.add_argument("--time-limit", type=int, default=7200, help="Elapsed seconds allowed for the whole invocation.")
-        parser.add_argument("--job-time-limit", type=int, default=300, help="Elapsed seconds per profile, checked between requests and saved rows.")
+        parser.add_argument("--job-time-limit", type=int, default=300, help="Elapsed seconds per batch, checked between requests and saved rows.")
+        parser.add_argument("--social-rounds", type=int, choices=range(1, 7), default=1,
+                            help="Maximum passes over progressing social jobs within the invocation and profile request budgets.")
         parser.add_argument("--job-limit", type=int, default=250)
 
     def handle(self, *args, **options):
@@ -42,7 +44,8 @@ class Command(BaseCommand):
         try:
             summary = run_due(request_limit=options["request_limit"], job_request_limit=options["job_request_limit"], job_limit=options["job_limit"],
                               artist=options["artist"], force=options["force"], progress=progress,
-                              time_limit=options["time_limit"], job_time_limit=options["job_time_limit"])
+                              time_limit=options["time_limit"], job_time_limit=options["job_time_limit"],
+                              social_rounds=options["social_rounds"])
         except CollectionError as exc:
             raise CommandError(str(exc)) from None
         from analytics.snapshots import refresh_pending

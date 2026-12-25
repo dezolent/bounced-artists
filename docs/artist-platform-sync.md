@@ -38,6 +38,25 @@ uses accepted grants and attributed seeds. Every HTTP attempt in queue mode
 reserves shared daily capacity. Long Retry-After headers defer work instead
 of holding the worker asleep. Read the rollout guide before changing modes.
 
+The finite cron script allows up to three social passes by default. Set
+`ARTIST_SYNC_SOCIAL_ROUNDS` to 1–6 to adjust it. Direct calls to
+`sync_artist_platforms` still take one pass unless given `--social-rounds`.
+Only profiles that advanced an item or finished a page can continue after a
+batch or job time limit. All initially selected profiles get their first turn
+before any follow-up. A first-pass upstream error can get one additional turn
+if other work allowed at least 30 seconds to elapse. The process never sleeps
+to wait for that turn. Denials, broken cursors, stalled jobs, exhausted quotas
+and paused jobs cannot trigger additional batches. Each turn gets its own
+batch time slice. The whole invocation shares one deadline, request budget,
+per-profile request ceiling and start limit. The final summary counts each
+job's last outcome. Failed attempts retain their own immutable receipts.
+
+The pinned Instagram public Reels tab can return a nonempty first page with
+`has_more=true` and a null cursor. Save the available items, report their count
+as provider limited with an unknown total, and retain that coverage across
+retries. Never invent a continuation. Empty pages and missing cursors on
+other endpoints still fail. A separate posts error remains incomplete.
+
 ## Catalog enrichment and unified recordings (2026-10-27 working tree)
 
 The current working tree has six private providers. Shazam and Musixmatch
@@ -189,7 +208,7 @@ job-finished event is error. Endpoint failure counts remain cumulative; a failed
 endpoint does not discard successful items. The final stdout line remains the JSON
 summary. Consumers must parse that last line rather than the entire stdout stream.
 
-Configurable cooperative elapsed-time guards default to 300 seconds per profile
+Configurable cooperative elapsed-time guards default to 300 seconds per batch
 (`ARTIST_SYNC_JOB_TIME_LIMIT` / `--job-time-limit`) and 7,200 per invocation
 (`ARTIST_SYNC_TIME_LIMIT` / `--time-limit`). Checks run before HTTP attempts and
 between saved rows, including cached/no-network rows; an in-flight HTTP request or

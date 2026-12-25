@@ -7,7 +7,7 @@ from django.conf import settings
 from django.core.management import call_command
 from provenance.models import SyncJob, SyncRun
 from provenance.tasks import dispatch
-from analytics.models import MetricObservation
+from analytics.models import DashboardSnapshot, MetricObservation
 
 assert settings.DATABASES["default"]["NAME"] == "bounced_smoke"
 job = SyncJob.objects.filter(connection__service__slug="youtube").first()
@@ -22,9 +22,12 @@ elif sys.argv[1] == "check":
         time.sleep(1)
     assert MetricObservation.objects.filter(series__platform_object__external_id="offline", value=10).exists()
     call_command("queue_health")
+    # Ensure the subsequent cron pass actually rebuilds the dashboards.
+    DashboardSnapshot.objects.update(dirty=True)
     SyncJob.objects.filter(pk=job.pk).update(next_run_at=None)
     print("Offline worker collected the fixture")
 else:
     assert SyncRun.objects.filter(sync_job=job, status="succeeded").count() == 2
     assert MetricObservation.objects.count() == 1
+    assert DashboardSnapshot.objects.filter(dirty=False, revoked=False, published_at__isnull=False).count() == 4
     print("Cron reused the same evidence")

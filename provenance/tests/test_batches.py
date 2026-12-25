@@ -1,10 +1,12 @@
 import os
+from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from django.core.management import call_command, CommandError
 from django.test import TestCase
+from django.utils import timezone
 
 from analytics.models import DashboardSnapshot, MetricObservation
 from artists.models import ArtistProfileLink, Service
@@ -55,6 +57,148 @@ class BatchTests(TestCase):
             self.assertEqual(MetricObservation.objects.count(), 3)
             self.assertEqual(sum(path == "/channels/videos" for path,_ in self.calls), 2)
             self.assertEqual([kw["video"] for path,kw in self.calls if path == "/videos/details"], list("abc"))
+
+    def test_finite_cron_revisits_only_unfinished_profiles(self):
+        self.social("instagram", "https://www.instagram.com/collector/")
+        order = []
+        def client(platform, budget):
+            order.append(platform)
+            if platform == "youtube":
+                return self.fetch
+            return lambda path, **params: {"id":"42", "posts":[], "reels":[]}
+        with patch("provenance.collectors.providers.omkar_client", side_effect=client), \
+                patch.dict(os.environ, ARTIST_SYNC_BATCH_ITEMS="1"):
+            result = run_due(social_rounds=4)
+        self.assertEqual((result["succeeded"], result["failed"]), (2, 0))
+        self.assertEqual(order, ["youtube", "instagram", "youtube", "youtube", "youtube"])
+        self.assertEqual(SyncRun.objects.filter(status="failed", error_summary="batch_limit").count(), 3)
+        self.assertEqual(result["resumed_batches"], 3)
+        self.assertEqual([kw["video"] for path,kw in self.calls if path == "/videos/details"], list("abc"))
+        self.assertEqual(MetricObservation.objects.count(), 3)
+
+    def test_cron_retries_keep_global_and_per_profile_caps_and_strict_exit(self):
+        def client(platform, budget):
+            def fetch(path, **params):
+                budget.take()
+                return self.fetch(path, **params)
+            return fetch
+        with patch("provenance.collectors.providers.omkar_client", side_effect=client), \
+                patch.dict(os.environ, ARTIST_SYNC_BATCH_ITEMS="1"):
+            with self.assertRaises(CommandError):
+                call_command("sync_artist_platforms", apply=True, social_rounds=4,
+                             job_request_limit=4, stdout=StringIO())
+            self.assertEqual(len(self.calls), 4)
+            self.assertEqual(SyncRun.objects.count(), 2)
+            self.assertEqual(SyncRun.objects.latest("created_at").error_summary, "job_request_limit")
+            result = run_due(social_rounds=4, request_limit=2)
+            self.assertEqual((result["requests"], result["failed"]), (2, 1))
+            self.assertTrue(SyncJob.objects.get().cursor_json["continuation"])
+
+    def test_no_new_batch_when_job_count_exhausted_or_no_progress(self):
+        with patch("provenance.collectors.providers.omkar_client", return_value=self.fetch), \
+                patch.dict(os.environ, ARTIST_SYNC_BATCH_ITEMS="1"):
+            self.assertEqual(run_due(social_rounds=3, job_limit=1)["failed"], 1)
+        self.assertEqual(SyncRun.objects.count(), 1)
+        with patch("provenance.collectors.providers.omkar_client", return_value=self.fetch):
+            self.failure = "provider_upstream_error"
+            self.assertEqual(run_due(social_rounds=3)["failed"], 1)
+        self.assertEqual(SyncRun.objects.count(), 2)
+
+    def test_followup_batch_gets_new_time_slice_but_shares_deadline(self):
+        clock = [0]
+        def slow(path, **params):
+            if path == "/videos/details":
+                clock[0] += 3
+            return self.fetch(path, **params)
+        with patch("provenance.collectors.providers.omkar_client", return_value=slow), \
+                patch("time.monotonic", side_effect=lambda: clock[0]):
+            result = run_due(social_rounds=3, job_time_limit=5, time_limit=20)
+        self.assertEqual((result["succeeded"], result["failed"]), (1, 0))
+        self.assertEqual(SyncRun.objects.filter(error_summary="job_time_limit").count(), 2)
+        self.assertEqual(MetricObservation.objects.count(), 3)
+        self.assertEqual(sum(path == "/channels/videos" for path,_ in self.calls), 2)
+
+    def test_shared_deadline_stops_further_batches(self):
+        clock = [0]
+        def slow(path, **params):
+            if path == "/videos/details":
+                clock[0] += 3
+            return self.fetch(path, **params)
+        with patch("provenance.collectors.providers.omkar_client", return_value=slow), \
+                patch("time.monotonic", side_effect=lambda: clock[0]):
+            result = run_due(social_rounds=4, job_time_limit=5, time_limit=8)
+        self.assertEqual((result["succeeded"], result["failed"]), (0, 1))
+        self.assertEqual(SyncRun.objects.count(), 2)
+        self.assertEqual(SyncRun.objects.latest("created_at").error_summary, "time_limit")
+        self.assertEqual(MetricObservation.objects.count(), 1)
+
+    def test_tiktok_music_pagination_continues_across_page_limits(self):
+        SyncJob.objects.update(enabled=False)
+        self.social("tiktok", "https://www.tiktok.com/@collector")
+        cursors = []
+        def tiktok(path, **params):
+            if path == "/users/profile":
+                return {"id":"42", "username":"collector", "is_private":False}
+            if path == "/music/details":
+                return {"id":"55", "is_private":False}
+            if path == "/music/videos":
+                cursors.append(params.get("cursor"))
+                return {"music_id":"55", "videos":[{"id":str(len(cursors)), "author":{"id":"77"}}],
+                        "next_cursor":str(len(cursors)) if len(cursors) < 3 else None}
+            return {"videos":[], "playlists":[]}
+        with patch("provenance.collectors.providers.omkar_client", return_value=tiktok), \
+                patch("provenance.collectors.tiktok_catalog.music_context", return_value=(["55"], None)), \
+                patch.dict(os.environ, ARTIST_SYNC_BATCH_PAGES="2"):
+            result = run_due(social_rounds=3)
+        self.assertEqual((result["succeeded"], result["failed"]), (1, 0))
+        self.assertEqual(result["resumed_batches"], 2)
+        self.assertEqual(cursors, [None, "1", "2"])
+        self.assertEqual(SourceRecord.objects.filter(object_type="tiktok-usage-video").count(), 3)
+
+    def test_transient_page_retried_once_after_other_jobs_and_persistent_outage_still_fails(self):
+        self.social("instagram","https://www.instagram.com/collector/")
+        now = [timezone.now()]
+        def client(platform, budget):
+            if platform == "instagram":
+                now[0] += timedelta(minutes=1)
+                return lambda path, **kwargs: {"id":"42", "posts":[], "reels":[]}
+            return self.fetch
+        self.failure = "provider_upstream_error"
+        with patch("provenance.collectors.providers.omkar_client", side_effect=client), \
+                patch("django.utils.timezone.now", side_effect=lambda:now[0]):
+            result = run_due(social_rounds=4)
+        self.assertEqual((result["succeeded"], result["failed"]), (1, 1))
+        self.assertEqual(result["resumed_batches"], 1)
+        self.assertEqual(SyncRun.objects.filter(error_summary="provider_upstream_error").count(), 2)
+        self.assertEqual([kw["video"] for path,kw in self.calls if path == "/videos/details"], list("abb"))
+
+    def test_instagram_limited_reels_survive_posts_outage_and_retry(self):
+        SyncJob.objects.update(enabled=False)
+        self.social("instagram","https://www.instagram.com/collector/")
+        requests = []
+        def instagram(path, **kwargs):
+            requests.append(path)
+            if path == "/users/posts":
+                if requests.count(path) == 1:
+                    raise CollectionError("provider_upstream_error")
+                return {"posts":[]}
+            if path == "/users/reels":
+                return {"reels":[{"id":"9", "code":"a"}], "next_cursor":None, "has_more":True}
+            if path == "/posts/details":
+                return {"id":"9","code":"a","stats":{"like_count":7}}
+            return {"id":"42"}
+        with patch("provenance.collectors.providers.omkar_client", return_value=instagram), \
+                patch.dict(os.environ, ARTIST_SCRAPER_MODE="self_hosted",
+                           ARTIST_SCRAPER_INSTAGRAM_URL="http://127.0.0.1:1234"):
+            self.assertEqual(run_due(social_rounds=3)["failed"], 1)
+            run = SyncRun.objects.get()
+            self.assertEqual(run.counts_json["endpoint_errors"], {"users-posts":{"provider_upstream_error":1}})
+            self.assertEqual(run.counts_json["provider_limits"]["users-reels"]["returned"], 1)
+            self.assertEqual(run_due()["succeeded"], 1)
+        self.assertEqual(requests.count("/users/reels"), 1)
+        self.assertEqual(MetricObservation.objects.count(), 1)
+        self.assertEqual(SyncRun.objects.get(status="succeeded").counts_json["provider_limits"],
+                         run.counts_json["provider_limits"])
 
     def test_failed_detail_and_other_provider_progress(self):
         self.social("instagram", "https://www.instagram.com/collector/")

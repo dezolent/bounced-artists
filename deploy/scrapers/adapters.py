@@ -12,6 +12,38 @@ import threading
 import time
 
 
+class PublicPageDenied(Exception):
+    """Keep a web denial out of the pinned mobile-to-web retry handler."""
+
+
+def install_instagram_posts(users, transport):
+    """Reuse the pinned public reader only on a failed first-page transport."""
+    mobile = users._app_posts
+
+    @wraps(mobile)
+    def first_page(user, cursor):
+        try:
+            return mobile(user, cursor)
+        except transport.InstagramUpstreamError as exc:
+            # The pinned transport also uses subclasses for rate limits,
+            # login requirements and invalid queries. Preserve those unchanged.
+            if (type(exc) is not transport.InstagramUpstreamError or cursor or
+                    user.get("is_private") is not False or not user.get("username") or
+                    not str(exc).startswith(("request failed:", "HTTP 5"))):
+                raise
+            try:
+                page = users._web_posts(user, None)
+            except (transport.InstagramGated, transport.InstagramBlocked) as denial:
+                raise PublicPageDenied() from denial
+            # The web reader can return an empty list on a missing connection.
+            # Do not overwrite a real upstream failure with an unverified empty feed.
+            if not page[0]:
+                raise
+            return page
+
+    users._app_posts = first_page
+
+
 class memoize:
     def __init__(self, fn, *, maxsize=128, ttl=300):
         self.fn, self.maxsize, self.ttl = fn, maxsize, ttl
@@ -65,8 +97,12 @@ def install(platform, routes):
     transport = importlib.import_module(platform + '.fetch')
     prefix = {'instagram': 'Instagram',
               'musixmatch': 'Musixmatch', 'tiktok': 'TikTok'}[platform]
+    if platform == 'instagram' and hasattr(routes, 'get_posts'):
+        install_instagram_posts(importlib.import_module('instagram.users'), transport)
 
     def classify(exc):
+        if isinstance(exc, PublicPageDenied):
+            exc = exc.__cause__
         for suffix, code in [('Gated', 'provider_login_required'),
                              ('Blocked', 'provider_blocked'),
                              ('UpstreamError', 'provider_upstream_error')]:

@@ -4,6 +4,47 @@ See [dashboard and queue rollout](dashboard-rollout.md), [local performance](das
 and [private reporting](private-reporting.md) for the opt-in working tree changes.
 Earlier dated deployment evidence does not establish their production status.
 
+## Daily collection investigation (2026-12-25 UTC)
+
+The December 24 daily service on `79705d8` started all six private providers.
+At 09:32 UTC it logged the final incomplete summary and exited nonzero.
+Railway recorded 13 successful jobs, eight failed jobs, zero skipped, 1,062
+HTTP attempts, 2,025 source snapshots and six dashboard refresh failures.
+All 12 streaming jobs completed. The remaining failures were:
+
+- Two YouTube jobs reached 300 seconds after 45 items each. Only 5.2 and
+  8.5 seconds were spent persisting data. The third job completed.
+- Three Instagram posts endpoints returned upstream errors. Each account
+  also processed 12 Reels with no usable next cursor. Both endpoint errors
+  appeared in 15 Instagram receipts from December 20–24. The logs do not
+  identify the original upstream HTTP status or prove a particular cause.
+- Three TikTok jobs reached a batch boundary after 285, 296 and 663 items.
+  One also had a music endpoint upstream error. Persistence cost about
+  40–112 seconds per job.
+
+The old cron container reproduced a missing static manifest error during
+dashboard construction locally. The live summary recorded only a count, so
+the specific production exceptions remain unconfirmed. The rebuilt container
+published and compared all four synthetic scopes with production-style
+settings and no web assets. The local patch keeps presentation on web,
+reports sanitized refresh failures, and resumes progressing social batches
+within shared limits. See [cron verification](self-hosted-scrapers.md#verify-a-finite-cron-deployment).
+All new provider tests were offline. No production changes or live scraping.
+
+An isolated cron image replay used one profile per social provider, a simulated
+clock, 55 YouTube videos at six seconds per detail, 55 single-video TikTok
+pages and a failed first Instagram posts page alongside 12 capped Reels.
+The table measures the patched code on these synthetic inputs only.
+
+| Pass limit | Instagram posts | Jobs complete | Metric observations | Dashboards published | Exit |
+|---|---|---:|---:|---:|---:|
+| 1 | Initial outage | 0 of 3 | 111 | 4 | 1 |
+| 3 | Recovered on retry | 3 of 3 | 123 | 4 | 0 |
+| 3 | Persistent outage | 2 of 3 | 122 | 4 | 1 |
+
+The recovered case retained all three failed first-pass receipts. The
+persistent case retained the additional failed posts retry.
+
 ## Local dashboard, collection and report work (2026-12-24 UTC)
 
 - Local `make verify` passed 669 PostgreSQL tests, system checks, migration

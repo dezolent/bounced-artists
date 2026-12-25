@@ -3,25 +3,25 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
 import json
+import logging
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
-from django.urls import reverse
 from django.utils import timezone
 from redis import Redis, RedisError
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
 from artists.customer_workspaces import collection_artists
-from catalog.brand_library import brand_logo
 from portal.access import artists_for
 from portal.audio_presentation import artist_audio
-from portal.dashboard import dashboard_for
+from portal.dashboard import dashboard_data, present_dashboard
 from .models import DashboardSnapshot
 
 VERSION = 1
+logger = logging.getLogger(__name__)
 # Internal computation uses only the same artist-granted read paths as the portal.
 BUILDER = SimpleNamespace(is_staff=True, is_active=True, is_authenticated=True)
 
@@ -50,12 +50,8 @@ def project(artist):
     anchor = artist or collection_artists().first()
     if not anchor:
         raise ValueError("No active portfolio")
-    data = dashboard_for(BUILDER, anchor, portfolio=artist is None)
-    for key in ("all_url", "artist_url", "headline_cards"):
-        data.pop(key)
+    data = dashboard_data(BUILDER, anchor, portfolio=artist is None)
     for platform in data["platforms"]:
-        for key in ("logo_url", "insights_url", "stale", "display_metrics"):
-            platform.pop(key)
         # The template only needs available metrics.
         platform["metrics"] = {k:v for k,v in platform["metrics"].items() if v["value"] is not None}
     data["artist_summaries"] = [{"id": row["artist"].pk, "metrics": row["metrics"]}
@@ -104,8 +100,11 @@ def refresh_pending():
         row = DashboardSnapshot.objects.defer("payload").filter(scope=scope(artist)).first()
         if needs_refresh(row):
             try:
-                rebuild(artist)
-            except Exception:
+                if not rebuild(artist):
+                    logger.warning("Dashboard changed during refresh for %s", scope(artist))
+                    failed += 1
+            except Exception as exc:
+                logger.error("Dashboard refresh failed for %s (%s)", scope(artist), type(exc).__name__)
                 failed += 1
     return failed
 
@@ -155,27 +154,14 @@ def read(user, artist):
 
 
 def presentation(user, artist, portfolio):
-    from portal.dashboard import HEADLINES, LABELS
     single = read(user, artist)
     audio = single.pop("audio") if single else None
     data = read(user, None) if portfolio else single
-    root = reverse("portal:overview")
-    links = {"all_url": f"{root}?artist={artist.pk}&metrics_scope=all", "artist_url": f"{root}?artist={artist.pk}"}
     if data and portfolio:
         current = collection_artists().in_bulk()
         if {row["id"] for row in data["artist_summaries"]} != set(current):
             data = None
         else:
             for row in data["artist_summaries"]:
-                pk = row.pop("id")
-                row.update(artist=current[pk], url=f"{root}?artist={pk}", insights_url=reverse("portal:insights", args=[pk]))
-    if not data:
-        return dict(links, preparing=True, portfolio=portfolio), audio
-    data.update(links, headline_cards=[data["headline"][code] for code in HEADLINES])
-    for item in data["platforms"]:
-        slug = item["slug"]
-        item.update(insights_url=reverse("portal:insights", args=[artist.pk])+"?platform="+slug,
-                    logo_url=brand_logo(slug, "social") or brand_logo(slug),
-                    stale=bool(item["latest"] and item["latest"] < timezone.now()-timedelta(hours=48)),
-                    display_metrics=[item["metrics"][k] for k in LABELS if k in item["metrics"]])
-    return data, audio
+                row["artist"] = current[row.pop("id")]
+    return present_dashboard(data, artist, portfolio=portfolio), audio

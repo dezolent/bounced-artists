@@ -4,6 +4,7 @@ import os
 from datetime import date, datetime, timedelta, timezone
 
 from provenance.models import SourceRecord, SyncJob
+from .backends import scraper_mode
 from .http import CollectionError
 
 
@@ -48,8 +49,13 @@ class Progress:
         self.start = state["processed"]
         self.errors = 0
         self.pages = 0
+        self.pages_completed = 0
         self.max_pages = max(1, min(100, int(os.getenv("ARTIST_SYNC_BATCH_PAGES", "5" if queued else "50"))))
         self.max_items = max(1, min(2000, int(os.getenv("ARTIST_SYNC_BATCH_ITEMS", "75" if queued else "750"))))
+
+    @property
+    def advanced(self):
+        return self.state["processed"] > self.start or self.pages_completed > 0
 
     def save(self):
         self.job.cursor_json["continuation"] = self.state
@@ -114,7 +120,15 @@ class Progress:
             if branch.get("pending"):
                 return  # A failed detail stays pending. Other endpoints may proceed.
             next_token = response.get("next_cursor")
-            if not next_token and (response.get("has_more") or response.get("next")):
+            # The pinned Instagram web Reels tab exposes the first page only.
+            # Keep its counters and report limited coverage across later retries.
+            if (endpoint == "users-reels" and page == 1 and items and
+                    response.get("has_more") is True and "next_cursor" in response and
+                    next_token is None and not response.get("next") and scraper_mode() == "self_hosted"):
+                self.state.setdefault("provider_limits", {})[endpoint] = {
+                    "returned": len(items), "reported_total": None,
+                }
+            elif not next_token and (response.get("has_more") or response.get("next")):
                 raise CollectionError("missing_pagination_cursor")
             total = response.get("total_count")
             if not next_token and type(total) is int and total > branch.get("returned",0)+len(items):
@@ -130,6 +144,7 @@ class Progress:
             branch.update(page=page+1, cursor=next_token, done=not next_token,
                           previous=signature, returned=branch.get("returned",0)+len(items))
             self.save()
+            self.pages_completed += 1
 
     def _pending(self, branch, items):
         if "pending" not in branch:

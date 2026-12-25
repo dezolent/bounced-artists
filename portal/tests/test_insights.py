@@ -36,6 +36,13 @@ class InsightsTests(TestCase):
         self.assertContains(response, "Provider limited")
         self.assertContains(response, "40 of 100")
 
+    def test_reel_cap_with_unknown_total_is_labelled(self):
+        run = self.source.sync_run
+        run.counts_json = {"provider_limits": {"users-reels": {"returned": 12, "reported_total": None}}}
+        run.save()
+        response = self.client.get(reverse("portal:insights", args=[self.artist.pk]))
+        self.assertContains(response, "Instagram Reels · 12 returned, total unknown.")
+
     def test_paginated_instagram_post_statistics_are_visible_and_private(self):
         from provenance.collectors.runner import record_metrics
         from catalog.models import PlatformObject

@@ -50,6 +50,8 @@ def status(artist, *, staff=False):
                     returned, total = number(values.get("returned")), number(values.get("reported_total"))
                     if returned is not None and total is not None:
                         coverage.append(f"{key} {returned} of {total}")
+                    elif returned is not None:
+                        coverage.append(f"{key} {returned} returned, total unknown")
         paused = not job.enabled or job.connection.status!="active"
         data = dict(job=job.pk, provider=enrichment_platform(job), last_attempt=run.started_at if run else None,
             success=last, stale=not last or last<timezone.now()-timedelta(hours=48),
