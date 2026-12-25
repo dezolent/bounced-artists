@@ -49,8 +49,8 @@ class Command(BaseCommand):
         except CollectionError as exc:
             raise CommandError(str(exc)) from None
         from analytics.snapshots import refresh_pending
-        summary["snapshot_failures"] = refresh_pending()
-        incomplete = any(summary.get(key) for key in ("snapshot_failures", "failed", "skipped", "locked", "social_blocked", "time_limit_reached", "job_limit_reached"))
+        summary["snapshot_failures"] = refresh_pending(stats=summary)
+        incomplete = any(summary.get(key) for key in ("snapshot_failures", "failed", "skipped", "locked", "social_blocked", "time_limit_reached", "request_limit_reached", "job_limit_reached"))
         self.stdout.write(json.dumps({**summary, "event": "sync_finished", "message": "Daily collection incomplete" if incomplete else "Daily collection completed successfully", "level": "error" if incomplete else "info"}, sort_keys=True))
         if incomplete:
             raise CommandError("Platform collection incomplete; inspect the structured job logs and private SyncRun receipts.")

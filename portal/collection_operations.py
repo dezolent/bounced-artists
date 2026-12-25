@@ -13,8 +13,9 @@ from analytics.models import DashboardSnapshot
 from analytics.snapshots import request_refresh
 from artists.customer_workspaces import collection_artists
 from provenance.collectors.http import CollectionError
+from provenance.collectors.checkpoints import CHECKPOINT_ERRORS
 from provenance.collectors.runner import JOB_TYPE, job_profile
-from provenance.models import AuditEvent, SyncJob, SyncRun
+from provenance.models import AuditEvent, CollectionBudget, SyncJob, SyncRun
 from .operations import operator_required
 from .views import context
 
@@ -25,9 +26,12 @@ SALT = "portal.collection.action"
 @require_GET
 def index(request):
     rows = []
+    cooldowns = dict(CollectionBudget.objects.filter(resume_at__gt=timezone.now())
+                     .values_list("provider", "resume_at"))
     for artist in collection_artists():
         for row in status(artist,staff=True):
             row["artist"] = artist
+            row["cooldown"] = cooldowns.get(row["provider"])
             row["version"] = signing.dumps([str(row["job"]),str(request.user.pk),row["revision"]],salt=SALT)
             rows.append(row)
     page = Paginator(rows,25).get_page(request.GET.get("page"))
@@ -74,8 +78,7 @@ def action(request, job_id):
         if (not job.enabled or not run or run.status!="failed" or
                 (job.lease_until and job.lease_until>timezone.now())):
             return HttpResponse(status=409)
-        if run.error_summary in {"expired_pagination_cursor","missing_page_evidence","repeated_pagination_cursor",
-                                  "missing_pagination_cursor","non_advancing_page"}:
+        if run.error_summary in CHECKPOINT_ERRORS:
             job.cursor_json.pop("continuation",None)
         job.cursor_json.pop("blocked",None)
         job.cursor_json.pop("retry_count",None)

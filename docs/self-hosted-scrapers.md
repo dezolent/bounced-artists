@@ -175,12 +175,31 @@ run or enable a second scheduler.
 
 If dashboards need immediate refresh, use the
 [web recovery command](dashboard-rollout.md#dashboard-recovery) after the last
-web deployment. For the next scheduled run check the final `sync_finished`
-event for `failed`, `skipped` and `snapshot_failures` all zero. Also check
-`locked`, `social_blocked` and budget flags. Earlier `job_finished` errors
-remain on record after a successful continuation. `resumed_batches` counts
-additional attempts when present. Confirm the most recent receipt per job in
-staff Operations and compare the dashboard through dates with the run.
+web deployment. For local evidence see the
+[Phase 2 replay](artist-platform-sync.md#phase-2-offline-verification).
+
+### Next scheduled run checklist
+
+1. Check the revision and single 09:00 UTC cron start. Confirm the provider
+   readiness line, then streaming jobs before social jobs. Leave the queue
+   scheduler off. No new variables or migrations are required.
+2. Inspect the final `sync_finished` event and exit status. Expect zero
+   `failed`, `skipped` and `snapshot_failures` on a complete run. Check
+   `locked`, `social_blocked`, `time_limit_reached`, `request_limit_reached`
+   and `job_limit_reached`. Individual batch timeouts may recover. Earlier
+   `job_finished` errors remain in history. The summary counts each job by
+   its final result and counts all requests and newly written source records.
+   `resumed_batches` counts additional starts when present.
+3. In staff Operations check last attempt, last success, pending items,
+   unfinished lists, sounds, cooldowns and errors. Check YouTube detail
+   progress, TikTok music and usage lists, and Instagram posts independently
+   of capped Reels. Confirm provider limits and timestamps also appear in
+   the artist's Insights. A continuing posts outage must remain incomplete.
+4. Compare `snapshot_refreshes` and `snapshot_failures` with the dirty
+   dashboard scopes. An already current scope can require no rebuild.
+   Verify the artist views and staff portfolio even after a partial run.
+   Investigate refresh errors separately from provider failures. Snapshot
+   failures preserve the previous valid publication subject to revocation.
 
 Railway can show Crashed when the process exits nonzero after printing
 `Daily collection incomplete`. Inspect that summary before diagnosing a
@@ -188,7 +207,9 @@ process failure. An absent summary needs investigation of the provider
 supervisor, deployment logs and resource usage. Do not raise all budgets or
 enable automatic restarts to clear a failed status. If additional batches are
 too expensive, set `ARTIST_SYNC_SOCIAL_ROUNDS=1` on the daily service and
-apply the change while idle. This preserves saved progress.
+apply the change while idle. This preserves saved progress. It disables
+follow-up passes within the same invocation. It cannot restore provider access,
+repair missing evidence, clear a pause, or suppress the strict incomplete exit.
 
 ## If a provider fails
 

@@ -11,7 +11,7 @@ from provenance.models import SyncJob, SyncRun
 
 
 OUTCOMES = {"complete","continuation","partial","provider_limit","authentication","unexpected",
-            "transient","blocked","running","quota"}
+            "transient","blocked","running","quota","interrupted","invalid_checkpoint","invalid_schema"}
 ENDPOINTS = set(ENDPOINT_NAMES) | {"tiktok-video","tiktok-music","tiktok-usage-video","post-details",
     "tiktok-users-videos","tiktok-users-playlists","tiktok-playlists-details","tiktok-music-videos",
     "tiktok-playlists-videos","track-details","video-details","song-details","album-details",
@@ -20,6 +20,16 @@ ENDPOINTS = set(ENDPOINT_NAMES) | {"tiktok-video","tiktok-music","tiktok-usage-v
 
 def number(value):
     return value if type(value) in (float,int) else None
+
+
+def receipt_outcome(run):
+    # Recovery closes an abandoned attempt without replacing its last progress report.
+    if run.status == "failed" and run.error_summary == "interrupted":
+        return "interrupted"
+    outcome = run.counts_json.get("outcome") if isinstance(run.counts_json, dict) else None
+    if outcome == "running" and run.status != "running":
+        return None
+    return outcome if isinstance(outcome, str) and outcome in OUTCOMES else None
 
 
 def status(artist, *, staff=False):
@@ -38,9 +48,7 @@ def status(artist, *, staff=False):
         for key, codes in (causes.items() if isinstance(causes,dict) else []):
             if key in ENDPOINTS and isinstance(codes,dict):
                 errors.extend(f"{key} {safe_error_code(code)} × {n}" for code,n in codes.items() if type(n) is int)
-        state = counts.get("outcome")
-        if not isinstance(state,str) or state not in OUTCOMES:
-            state = run.status if run else "waiting"
+        state = (receipt_outcome(run) or run.status) if run else "waiting"
         through = str(counts.get("through",""))
         coverage = []
         limits = counts.get("provider_limits")
@@ -58,6 +66,9 @@ def status(artist, *, staff=False):
             state="paused" if paused else state, errors=errors[:20],
             cause=safe_error_code(run.error_summary) if run and run.error_summary else "",
             elapsed=number(counts.get("elapsed_seconds")), persistence=number(counts.get("persist_seconds")),
+            fetch=number(counts.get("fetch_seconds")), wait=number(counts.get("retry_seconds")),
+            http_retries=number(counts.get("http_retries")), pending=number(counts.get("pending_items")),
+            branches=number(counts.get("pending_branches")), music=number(counts.get("pending_music")),
             retry_count=number(counts.get("retry_count",0)), attempts=number(counts.get("requests")),
             next_run=job.next_run_at, blocked=bool(job.cursor_json.get("blocked")),
             through=through if re.fullmatch(r"\d{4}-\d{2}-\d{2}", through) else None,

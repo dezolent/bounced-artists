@@ -7,14 +7,13 @@ from django.db import transaction
 from django.utils import timezone
 
 from provenance.models import CollectionBudget
-from .checkpoints import Continuation
+from .checkpoints import CHECKPOINT_ERRORS, Continuation
 
 PERMANENT = {"http_401", "http_403", "provider_login_required", "provider_blocked",
              "missing_omkar_credentials", "missing_spotify_credentials", "missing_rapid_audio_credentials",
              "invalid_profile_url", "profile_identity_mismatch", "private_profile",
              "rapid_audio_provider_blocked", "spotify_audio_features_access_unavailable"}
-LIMITS = {"repeated_pagination_cursor", "missing_pagination_cursor", "expired_pagination_cursor",
-          "non_advancing_page", "pagination_limit", "missing_page_evidence"}
+SCHEMA_ERRORS = {"invalid_collection_shape", "invalid_response_shape"}
 CONTINUE = {"batch_limit", "time_limit", "job_time_limit", "request_limit", "job_request_limit"}
 
 
@@ -55,7 +54,7 @@ def schedule(job, platform, error, checkpoint, budget, queued, count):
         return "complete"
     advanced = checkpoint and checkpoint.advanced
     if checkpoint:
-        cursor["continuation"] = checkpoint.state
+        checkpoint.seal()
     retries = 0 if advanced else cursor.get("retry_count", 0)+1
     cursor["retry_count"] = retries
     delay = max(min(3600, 30*2**min(retries, 6)) + random.uniform(0, 10), min(604800, budget.retry_after))
@@ -64,13 +63,17 @@ def schedule(job, platform, error, checkpoint, budget, queued, count):
     if error == "shared_request_limit":
         job.next_run_at = tomorrow
         return "quota"
-    if error in PERMANENT or error in LIMITS or retries >= 3:
+    if error in PERMANENT or error in CHECKPOINT_ERRORS or error in SCHEMA_ERRORS or retries >= 3:
         cursor["blocked"] = True
-        return "provider_limit" if error in LIMITS else "authentication" if error in PERMANENT else "blocked"
+        if error in SCHEMA_ERRORS:
+            return "invalid_schema"
+        if error in CHECKPOINT_ERRORS:
+            return "provider_limit" if error == "pagination_limit" else "invalid_checkpoint"
+        return "authentication" if error in PERMANENT else "blocked"
     if queued:
         job.next_run_at = now+timedelta(seconds=5 if error == "batch_limit" and advanced else delay)
     if error in CONTINUE:
         return "continuation"
     if error == "unexpected_collection_error":
         return "unexpected"
-    return "partial" if count else "transient"
+    return "partial" if count or advanced else "transient"

@@ -4,7 +4,7 @@ from datetime import timedelta
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
-from django.db.models import Case, CharField, F, Q, Value, When
+from django.db.models import Case, CharField, F, OuterRef, Q, Subquery, Value, When
 from django.http import Http404
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
@@ -259,7 +259,19 @@ def insights(request, artist_id):
     metrics = metric_cards_for_sources(artist, page_sources)
     recording_links = recording_links_for_sources(artist, page_sources)
     cards = [card(source, artist, metrics=metrics.get(source_identity(source), []), recording_links=recording_links[source.pk]) for source in page_sources]
-    runs = SyncRun.objects.filter(sync_job__connection__artist=artist, sync_job__connection__organization=artist.organization, sync_job__job_type="daily_public_platform").select_related("sync_job__connection__service").order_by("sync_job_id", "-created_at").distinct("sync_job_id")
+    from analytics.health import number, receipt_outcome
+    successes = SyncRun.objects.filter(sync_job_id=OuterRef("sync_job_id"), status="succeeded",
+        finished_at__isnull=False).order_by("-finished_at").values("finished_at")
+    runs = list(SyncRun.objects.filter(sync_job__connection__artist=artist,
+        sync_job__connection__organization=artist.organization, sync_job__job_type="daily_public_platform")
+        .annotate(last_success=Subquery(successes[:1])).select_related("sync_job__connection__service")
+        .order_by("sync_job_id", "-created_at", "-pk").distinct("sync_job_id"))
+    for run in runs:
+        run.display_outcome = receipt_outcome(run)
+        if isinstance(run.counts_json, dict):
+            run.pending_items = number(run.counts_json.get("pending_items"))
+            run.pending_branches = number(run.counts_json.get("pending_branches"))
+            run.pending_music = number(run.counts_json.get("pending_music"))
     params = request.GET.copy()
     params.pop("page", None)
     tiktok_performance = None

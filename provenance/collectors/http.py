@@ -19,6 +19,7 @@ PROVIDER_ERROR_CODES = frozenset({
 })
 
 SAFE_ERROR_CODES = {
+    "invalid_checkpoint", "checkpoint_evidence_mismatch", "invalid_social_rounds", "interrupted",
     "missing_page_evidence", "expired_pagination_cursor", "non_advancing_page", "batch_limit",
     "job_paused", "lease_lost", "provider_throttled", "shared_request_limit", "unexpected_collection_error",
     "request_limit", "invalid_request_limit", "invalid_job_limit", "invalid_request_path",
@@ -64,6 +65,8 @@ class Budget:
         self.used = 0
         self.retry_after = 0
         self.retries = 0
+        self.retry_seconds = 0.0
+        self.fetch_seconds = 0.0
         self.reserve = None
         self.parent = parent
         if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds <= 86400):
@@ -75,6 +78,18 @@ class Budget:
             self.parent.check_time()
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise CollectionError("job_time_limit" if self.parent is not None else "time_limit")
+
+    def can_wait(self, seconds):
+        now = time.monotonic()
+        return all(not b or b.deadline is None or now + seconds < b.deadline for b in (self.parent, self))
+
+    def wait(self, seconds):
+        now = time.monotonic()
+        for budget in (self.parent, self):
+            if budget and budget.deadline is not None and now + seconds >= budget.deadline:
+                raise CollectionError("job_time_limit" if budget.parent else "time_limit")
+        time.sleep(seconds)
+        self.retry_seconds += time.monotonic()-now
 
     def take(self):
         self.check_time()
@@ -126,11 +141,15 @@ class JsonClient:
         self.unavailable_endpoints = {}
 
     def request(self, path, params=None, data=None):
+        started, waited = time.monotonic(), self.budget.retry_seconds
         try:
             return self._request(path, params, data)
         except CollectionError as exc:
             exc.endpoint = request_endpoint(path)
+            exc.budget = self.budget
             raise
+        finally:
+            self.budget.fetch_seconds += max(0, time.monotonic()-started-(self.budget.retry_seconds-waited))
 
     def _request(self, path, params=None, data=None):
         # Neither scraped links nor pagination URLs are allowed to choose an origin.
@@ -192,20 +211,22 @@ class JsonClient:
                         wait = int(retry_after) if retry_after.isdigit() else int(parsedate_to_datetime(retry_after).timestamp()-time.time())+1
                     except (TypeError, ValueError, OverflowError):
                         wait = 0
-                    if wait > 5:
+                    if wait > 0 and (wait > 5 or not self.budget.can_wait(wait+0.5) or
+                                     attempt+1 == self.max_attempts or self.budget.used >= self.budget.limit or
+                                     (self.budget.parent and self.budget.parent.used >= self.budget.parent.limit)):
                         self.budget.retry_after = max(self.budget.retry_after, wait)
-                        self.unavailable_endpoints[path] = f"http_{exc.code}"
-                        raise CollectionError(f"http_{exc.code}") from None
+                        self.unavailable_endpoints[path] = code or f"http_{exc.code}"
+                        raise CollectionError(self.unavailable_endpoints[path]) from None
                     retry_after = wait
                 if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < self.max_attempts:
-                    time.sleep(retry_delay(attempt, retry_after))
+                    self.budget.wait(retry_delay(attempt, retry_after))
                     continue
                 if exc.code == 429 and self.cache_rate_limits:
                     self.unavailable_endpoints[path] = 'http_429'
                 raise CollectionError(code or f"http_{exc.code}") from None
             except (URLError, TimeoutError, OSError):
                 if attempt + 1 < self.max_attempts:
-                    time.sleep(retry_delay(attempt))
+                    self.budget.wait(retry_delay(attempt))
                     continue
                 raise CollectionError("network_error") from None
             except (ValueError, UnicodeError):

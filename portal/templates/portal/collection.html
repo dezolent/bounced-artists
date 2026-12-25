@@ -8,9 +8,10 @@
 <section class="panel catalog-section">
 <div class="section-heading"><h2>{{ row.artist.name }} · {{ row.provider }}</h2><span class="status">{{ row.state }}{% if row.stale %} · Stale{% endif %}{% if row.limited %} · Limited{% endif %}</span></div>
 <p>Last attempt {{ row.last_attempt|date:'M j H:i'|default:"—" }} · Last success {{ row.success|date:'M j H:i'|default:"—" }}
- · {% if row.paused %}Paused{% elif row.blocked %}Review required before retry{% elif row.active %}Claimed{% else %}Next eligible {{ row.next_run|date:'M j H:i'|default:"now" }}{% endif %}</p>
-<p>Coverage {% if row.through %}through {{ row.through }}{% elif row.coverage %}{{ row.coverage|join:", " }}{% else %}unknown{% endif %} · {{ row.items|default_if_none:"—" }} items processed · {{ row.attempts|default_if_none:"—" }} requests · {{ row.retry_count }} retries</p>
-<p>Elapsed {{ row.elapsed|default_if_none:"—" }} s · Persistence {{ row.persistence|default_if_none:"—" }} s</p>
+ · {% if row.paused %}Paused{% elif row.blocked %}Review required before retry{% elif row.active %}Claimed{% elif row.cooldown %}Provider cooldown until {{ row.cooldown|date:'M j H:i' }} UTC{% else %}Next eligible {{ row.next_run|date:'M j H:i'|default:"now" }}{% endif %}</p>
+<p>Coverage {% if row.through %}through {{ row.through }}{% elif row.coverage %}{{ row.coverage|join:", " }}{% else %}unknown{% endif %} · {{ row.items|default_if_none:"—" }} items processed · {{ row.attempts|default_if_none:"—" }} requests · {{ row.http_retries|default_if_none:"—" }} HTTP retries · {{ row.retry_count }} stalled attempts</p>
+{% if row.pending != None %}<p>{{ row.pending }} pending items · {{ row.branches }} unfinished lists{% if row.music %} · {{ row.music }} pending sounds{% endif %}</p>{% endif %}
+<p>Elapsed {{ row.elapsed|default_if_none:"—" }} s · Fetch {{ row.fetch|default_if_none:"—" }} s · Retry waits {{ row.wait|default_if_none:"—" }} s · Persistence {{ row.persistence|default_if_none:"—" }} s</p>
 {% if row.cause %}<p role="alert">{{ row.cause }} · {{ row.errors|join:", " }}</p>{% endif %}
 {% if row.can_manage %}<form class="record-actions" method="post" action="{% url 'portal:collection-action' row.job %}">{% csrf_token %}
 <input type="hidden" name="version" value="{{ row.version }}">

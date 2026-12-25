@@ -1,10 +1,13 @@
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase, Client
 from django.urls import reverse
+from django.utils import timezone
 
 from analytics.models import DashboardSnapshot
 from analytics.snapshots import refresh_pending
-from provenance.models import SyncJob, SyncRun, AuditEvent
+from provenance.models import CollectionBudget, SyncJob, SyncRun, AuditEvent
 from provenance.tests import test_collectors
 
 
@@ -59,3 +62,39 @@ class CollectionTests(TestCase):
         self.assertEqual(self.client.post(self.action,data).status_code,403)
         self.job.refresh_from_db()
         self.assertTrue(self.job.enabled)
+
+    def test_safe_progress_and_bad_checkpoint_recovery(self):
+        now = timezone.now()
+        SyncRun.objects.create(sync_job=self.job, status="succeeded", started_at=now, finished_at=now)
+        SyncRun.objects.create(sync_job=self.job, status="failed", started_at=now,
+            error_summary="invalid_checkpoint", counts_json={"pending_items":6,"pending_branches":1,
+                "fetch_seconds":4.5, "retry_seconds":1.1, "persist_seconds":0.3,
+                "http_retries":2,"retry_count":1,"pending_ids":["private-id"]})
+        SyncJob.objects.filter(pk=self.job.pk).update(cursor_json={**self.job.cursor_json,
+            "continuation":["broken"], "blocked":True, "retry_count":1})
+        page = self.client.get(self.index)
+        self.assertContains(page,"Fetch 4.5 s")
+        self.assertContains(page,"2 HTTP retries")
+        self.assertContains(page,"6 pending items")
+        self.assertNotContains(page,"private-id")
+        insights = self.client.get(reverse("portal:insights", args=[self.artist.pk]))
+        self.assertContains(insights, "Last success")
+        self.assertContains(insights, "6 pending items")
+        self.assertNotContains(insights,"private-id")
+        self.assertRedirects(self.client.post(self.action,dict(version=self.version(),action="retry")),self.index)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.cursor_json, {"profile_link_id":str(self.link.pk)})
+
+    def test_interrupted_receipt_and_shared_cooldown_override_stale_labels(self):
+        now = timezone.now()
+        SyncRun.objects.create(sync_job=self.job, status="failed", started_at=now, finished_at=now,
+            error_summary="interrupted", counts_json={"outcome":"running", "pending_items":2, "pending_branches":1})
+        CollectionBudget.objects.create(provider="spotify", resume_at=now + timedelta(hours=1))
+        page = self.client.get(self.index)
+        self.assertEqual(page.context["page_obj"][0]["state"], "interrupted")
+        self.assertContains(page, "Provider cooldown until")
+        self.assertNotContains(page, "Next eligible now")
+        insights = self.client.get(reverse("portal:insights", args=[self.artist.pk]))
+        self.assertContains(insights, "interrupted")
+        self.assertContains(insights, "2 pending items")
+        self.assertNotContains(insights, "· running")

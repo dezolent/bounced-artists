@@ -12,11 +12,57 @@ are visible in artist Insights. The manual batch finished after about 30 minutes
 jobs. Nine failures were HTTP 502 and both other failures reported truncated Spotify
 coverage. Full collection is not verified. The user commits and pushes manually.
 
+## Phase 2 offline verification
+
+Use Python 3.14 from the repository root. Keep production variables out of
+the shell. These tests use the separate Django loopback PostgreSQL test DB.
+Every provider response is synthetic.
+
+```sh
+docker compose --env-file /dev/null --profile queues up -d db dashboard-cache broker
+DJANGO_SETTINGS_MODULE=config.settings.test .venv/bin/python manage.py test provenance.tests.test_phase2_replay provenance.tests.test_process_resume provenance.tests.test_recovery
+DJANGO_SETTINGS_MODULE=config.settings.test .venv/bin/python manage.py test provenance.tests.test_batches provenance.tests.test_leases portal.tests.test_collection_operations
+DJANGO_SETTINGS_MODULE=config.settings.test .venv/bin/python manage.py test scripts.benchmark_collection
+make verify
+git diff --check
+```
+
+Run the [isolated broker and Docker tests](dashboard-rollout.md#local-verification)
+separately. The restart test compares four Python processes using the same
+test DB with an uninterrupted control. Interruptions occur inside the initial
+page write, after committed details and after checkpoint save. Only IDs 10
+and 11 remain pending at the last restart. The test checks source hashes,
+object IDs, values and revisions. Three committed details are reused before
+the checkpoint catches up. The final 12 observations match the control.
+
+The December replay counts every provider attempt, including one YouTube
+detail fetched again after a deadline prevented its first write. One pass
+saved 49 YouTube details and 50 TikTok pages. Six known YouTube IDs (49–54),
+TikTok discovery from page 51 and Instagram posts remained unfinished.
+Only the fixture knows five TikTok pages remain. All scenarios retained
+12 Reels with limited coverage.
+
+| Passes and posts response | Requests | New sources | Observations | Resumed batches | Repeated details | Complete | Dashboards published | Exit |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| One, initial outage | 168 | 167 | 111 | 0 | 0 | 0/3 | 4 | 1 |
+| Three, recovered | 193 | 189 | 123 | 3 | 1 | 3/3 | 4 | 0 |
+| Three, unavailable | 192 | 187 | 122 | 3 | 1 | 2/3 | 4 | 1 |
+
+The repeated request was for ID 49. Both three-pass scenarios finished
+all 55 YouTube videos and 55 TikTok pages. Only the posts branch remained
+open during the persistent outage. The provider's Reels total is unknown.
+
 ## Resume behavior in the local checkout
 
 For YouTube, Instagram and TikTok each branch is keyed by endpoint and locator.
-The continuation also binds the job, connection, profile, backend fingerprint
-and original UTC window. A durable list receipt and its hash back pending IDs.
+The continuation binds the job, connection, verified profile, organization,
+artist, service, backend fingerprint and original UTC window. New checkpoints
+have an integrity checksum. Valid earlier checkpoints need no migration.
+The list receipt and initial pending IDs commit together. New checkpoints
+reference the exact source UUID, including when a same-day page was first
+saved by an earlier window. Older checkpoints use their original window.
+Resumes verify the payload hash and pending IDs before use. Replayed pages
+retain their date.
 The adapter advances only after the caller has saved each yielded item.
 Interrupted writes replay up to the last ten items via the same idempotent
 writer. Discovery can continue across midnight. Same-day detail cache keys and
@@ -24,13 +70,23 @@ observations still use the actual collection day. A changed identity, --force,
 or a window older than six prior dates starts discovery again.
 
 Review counts_json.outcome, endpoint_errors, provider_limits, requests,
-http_retries, retry_count, elapsed_seconds and persist_seconds together.
+http_retries, retry_count, elapsed_seconds, fetch_seconds, retry_seconds and
+persist_seconds together. Fetch excludes retry waits. HTTP retries occur
+within one batch. retry_count tracks consecutive stalled attempts.
+pending_items counts known positions on saved pages, pending_branches counts
+unfinished lists and pending_music counts unfinished sounds. These can
+overlap. Zero known pending items cannot establish full coverage while
+discovery or a required endpoint remains incomplete.
 A missing optional detail can produce a partial run. The first endpoint cause
 is retained and authentication or throttling takes precedence. A missing cursor,
 repeated token or repeated page stops the branch. Provider caps are separate from
 endpoint failures. Job and invocation deadlines retain already committed rows.
-After repairing a bad or expired cursor use the Operations retry action for
-bounded rediscovery. Never copy the provider's next URL or a cursor from another job.
+After investigating an invalid checkpoint, missing evidence or expired cursor,
+use the staff Operations retry action for bounded rediscovery. It clears
+unusable state on that job only. Valid pending state survives routine retries.
+Fix a schema error or an access denial before retrying. Never copy a provider
+URL or a cursor from another job. Pausing a job or replacing its claim stops
+the old worker from publishing further progress.
 
 Cron retains strict ordering. Queue dispatch considers eligible jobs independently
 and checks the current verified customer again on delivery. Enrichment still

@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import os
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.db import connections, transaction
 from django.test import TransactionTestCase
@@ -69,3 +70,18 @@ class LeaseTests(TransactionTestCase):
         self.link.save()
         self.assertEqual(dispatch_due(lambda *_: self.fail()), 0)
         self.assertFalse(SyncRun.objects.exists())
+
+    def test_stale_worker_cannot_overwrite_replacement_during_fetch(self):
+        token, _ = claim(self.pk)
+        replacement = uuid4()
+        def lose(*args, **kwargs):
+            SyncJob.objects.filter(pk=self.pk).update(lease_token=replacement,cursor_json={"new":True})
+            SyncRun.objects.filter(lease_token=token).update(status="failed", error_summary="interrupted",
+                                                            counts_json={"saved":True})
+            yield Collected("artist-details", "artist", "a", {"id":"a"})
+        with patch("provenance.collectors.runner.collect",side_effect=lose):
+            self.assertEqual(deliver(self.pk,token),"lost")
+        job = SyncJob.objects.get(pk=self.pk)
+        self.assertEqual((job.cursor_json,job.lease_token),({"new":True},replacement))
+        self.assertEqual(SyncRun.objects.get().counts_json,{"saved":True})
+        self.assertFalse(SyncRun.objects.get().sourcerecord_set.exists())

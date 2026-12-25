@@ -94,18 +94,22 @@ def targets():
         yield None
 
 
-def refresh_pending():
-    failed = 0
+def refresh_pending(*, stats=None):
+    failed = published = 0
     for artist in targets():
         row = DashboardSnapshot.objects.defer("payload").filter(scope=scope(artist)).first()
         if needs_refresh(row):
             try:
-                if not rebuild(artist):
+                if rebuild(artist):
+                    published += 1
+                else:
                     logger.warning("Dashboard changed during refresh for %s", scope(artist))
                     failed += 1
             except Exception as exc:
                 logger.error("Dashboard refresh failed for %s (%s)", scope(artist), type(exc).__name__)
                 failed += 1
+    if stats is not None:
+        stats["snapshot_refreshes"] = published
     return failed
 
 

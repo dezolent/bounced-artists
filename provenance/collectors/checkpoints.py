@@ -1,7 +1,12 @@
 """Resume public social pages from durable list evidence, never returned URLs."""
 import hashlib
+import json
 import os
+import re
 from datetime import date, datetime, timedelta, timezone
+from uuid import UUID
+
+from django.db.models import Q
 
 from provenance.models import SourceRecord, SyncJob
 from .backends import scraper_mode
@@ -10,6 +15,76 @@ from .http import CollectionError
 
 class Continuation(CollectionError):
     """Normal batch boundary. Must escape optional endpoint handlers."""
+
+
+CHECKPOINT_ERRORS = {"invalid_checkpoint", "checkpoint_evidence_mismatch", "missing_page_evidence",
+                     "expired_pagination_cursor", "repeated_pagination_cursor", "missing_pagination_cursor",
+                     "non_advancing_page", "pagination_limit"}
+
+
+def content_hash(payload):
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return digest(encoded)
+
+
+def profile_scope(job):
+    if not getattr(job, "_profile_binding", None):
+        return Q()
+    scope = Q(sync_run__counts_json__profile_binding=job._profile_binding)
+    if job._legacy_window:
+        # Only the validated pre-upgrade continuation can reuse unbound receipts.
+        scope |= Q(sync_run__counts_json__profile_binding__isnull=True,
+                   sync_run__counts_json__window=job._legacy_window)
+    return scope
+
+
+def validate_state(state):
+    """Check the original unversioned shape as well as newly sealed checkpoints."""
+    try:
+        if not isinstance(state, dict) or not isinstance(state["identity"], str):
+            raise ValueError
+        if "owner" in state or "checksum" in state:
+            if not state.get("owner") or state.get("checksum") != content_hash(
+                    {k:v for k,v in state.items() if k != "checksum"}):
+                raise ValueError
+        if type(state["processed"]) is not int or state["processed"] < 0 or not isinstance(state["branches"], dict):
+            raise ValueError
+        for key in ("sounds", "completed_music"):
+            values = state.get(key, [])
+            if not isinstance(values, list) or any(not isinstance(v, str) or not v or len(v)>255 for v in values):
+                raise ValueError
+        if not isinstance(state.get("provider_limits", {}), dict):
+            raise ValueError
+        for name, branch in state["branches"].items():
+            if not isinstance(branch, dict) or not all(name.partition(":")[::2]):
+                raise ValueError
+            page = branch["page"]
+            if type(page) is not int or not 1 <= page <= 1001 or not isinstance(branch["seen"], list):
+                raise ValueError
+            if any(not re.fullmatch("[a-f0-9]{64}", value) for value in branch["seen"]):
+                raise ValueError
+            if type(branch.get("done", False)) is not bool or type(branch.get("returned", 0)) is not int:
+                raise ValueError
+            if branch.get("done"):
+                if page == 1 or "pending" in branch or branch.get("cursor"):
+                    raise ValueError
+            elif page > 1:
+                token = branch.get("cursor")
+                if (not isinstance(token, str) or not token.strip() or len(token)>2048 or
+                        len(branch["seen"]) != page-1 or digest(token) != branch["seen"][-1]):
+                    raise ValueError
+            elif branch.get("cursor") or branch["seen"]:
+                raise ValueError
+            if "pending" in branch or "hash" in branch:
+                if not isinstance(branch["pending"], dict) or not re.fullmatch("[a-f0-9]{64}", branch["hash"]):
+                    raise ValueError
+            if "source_id" in branch:
+                if "pending" not in branch or not isinstance(branch["source_id"], str):
+                    raise ValueError
+                UUID(branch["source_id"])
+        return date.fromisoformat(state["window"])
+    except (TypeError, ValueError, KeyError, IndexError):
+        raise CollectionError("invalid_checkpoint") from None
 
 
 def digest(value):
@@ -41,30 +116,81 @@ class Progress:
         self.fingerprint = fingerprint
         profile = job.cursor_json.get("profile_link_id")
         self.bound = f"{job.pk}:{profile}:{job.connection_id}:{fingerprint}"
-        state = job.cursor_json.get("continuation", {})
-        if (force or state.get("identity") != self.bound or
-                not now.date()-timedelta(days=6) <= date.fromisoformat(state["window"]) <= now.date()):
-            state = {"identity": self.bound, "window": now.date().isoformat(), "branches": {}, "processed": 0}
-        self.state = state
-        self.start = state["processed"]
+        conn = job.connection
+        self.owner = f"{conn.organization_id}:{conn.artist_id}:{conn.service_id}"
+        self.state = {"identity":self.bound, "window":now.date().isoformat(), "branches":{}, "processed":0}
+        self.invalid = False
+        self.legacy_window = None
+        if not force and "continuation" in job.cursor_json:
+            prior = job.cursor_json["continuation"]
+            try:
+                window = validate_state(prior)
+            except CollectionError:
+                self.invalid = True
+            else:
+                if (prior["identity"] == self.bound and prior.get("owner", self.owner) == self.owner
+                        and now.date()-timedelta(days=6) <= window <= now.date()):
+                    self.state = prior
+                    if "owner" not in prior:
+                        prior["legacy_receipts"] = True
+                    if prior.get("legacy_receipts") is True:
+                        self.legacy_window = prior["window"]
+        self.start = self.state["processed"]
+        self.page_to_save = None
+        self.page_key = None
+        self.replaying = False
+        self.music_ids = set()
         self.errors = 0
         self.pages = 0
         self.pages_completed = 0
+        self.pages_saved = 0
         self.max_pages = max(1, min(100, int(os.getenv("ARTIST_SYNC_BATCH_PAGES", "5" if queued else "50"))))
         self.max_items = max(1, min(2000, int(os.getenv("ARTIST_SYNC_BATCH_ITEMS", "75" if queued else "750"))))
 
     @property
     def advanced(self):
-        return self.state["processed"] > self.start or self.pages_completed > 0
+        return self.state["processed"] > self.start or self.pages_completed > 0 or self.pages_saved > 0
+
+    def seal(self):
+        if self.invalid:
+            return
+        self.state["owner"] = self.owner
+        self.state.pop("checksum", None)
+        self.state["checksum"] = content_hash(self.state)
+        self.job.cursor_json["continuation"] = self.state
 
     def save(self):
-        self.job.cursor_json["continuation"] = self.state
-        jobs = SyncJob.objects.filter(pk=self.job.pk, lease_token=self.job.lease_token, enabled=True)
-        if self.job.lease_token:
-            from django.utils import timezone
-            jobs = jobs.filter(lease_until__gt=timezone.now())
-        if not jobs.update(cursor_json=self.job.cursor_json):
-            raise Continuation("job_paused")
+        from django.db import transaction
+        from provenance.leases import fence
+        self.seal()
+        with transaction.atomic():
+            fence(self.job)
+            SyncJob.objects.filter(pk=self.job.pk).update(cursor_json=self.job.cursor_json)
+
+    def page_committed(self, payload_hash, source_id):
+        """Called inside the evidence transaction, before the first detail request."""
+        branch, items = self.page_to_save
+        branch.update(hash=payload_hash, source_id=str(source_id),
+                      pending={str(i):str(item.get("id", ""))[:255] for i,item in enumerate(items)})
+        try:
+            self.save()
+        except Exception:
+            # The enclosing source transaction will roll back.
+            branch.pop("hash", None)
+            branch.pop("source_id", None)
+            branch.pop("pending", None)
+            raise
+        self.pages_saved += 1
+        self.page_to_save = None
+
+    def remaining(self):
+        branches = self.state["branches"]
+        return {
+            "pending_items":sum(len(branch.get("pending", {})) for branch in branches.values()),
+            "pending_branches":sum(not branch.get("done") for branch in branches.values()),
+            "pending_music":len((self.music_ids | set(self.state.get("sounds", []))) -
+                                set(self.state.get("completed_music", []))),
+        }
 
     def check(self):
         if self.state["processed"] - self.start >= self.max_items:
@@ -84,25 +210,36 @@ class Progress:
                     self.save()
 
     def discover(self, fetch, endpoint, path, locator, key, params):
-        branch = self.state["branches"].setdefault(f"{endpoint}:{locator}", {"page":1, "seen":[]})
+        name = f"{endpoint}:{locator}"
+        if endpoint not in {"tiktok-playlists-videos", "tiktok-music-videos"} and any(
+                other.startswith(endpoint+":") and other != name for other in self.state["branches"]):
+            raise CollectionError("checkpoint_evidence_mismatch")
+        branch = self.state["branches"].setdefault(name, {"page":1, "seen":[]})
         while not branch.get("done"):
             self.check()
-            if self.pages >= self.max_pages:
-                raise Continuation("batch_limit")
-            self.pages += 1
             page = branch["page"]
             if page > 1000:
                 raise CollectionError("pagination_limit")
             token = branch.get("cursor")
             if "pending" in branch:
-                response = SourceRecord.objects.filter(sync_run__sync_job=self.job,
+                # A page first observed today by yesterday's continuation can
+                # be reused today. Bind the exact receipt to this window when
+                # saving it. Older checkpoints instead identify the run window.
+                evidence = (Q(pk=branch["source_id"]) if "source_id" in branch
+                            else Q(sync_run__counts_json__window=self.state["window"]))
+                response = SourceRecord.objects.filter(evidence, profile_scope(self.job), sync_run__sync_job=self.job,
                     sync_run__counts_json__profile_fingerprint=self.fingerprint,
                     organization_id=self.job.connection.organization_id, service_id=self.job.connection.service_id,
-                    collector="omkar", object_type=endpoint, external_id=f"{locator}:{page}",
+                    collector="omkar", parser_version="omkar-public-v1", object_type=endpoint, external_id=f"{locator}:{page}",
                     payload_hash=branch["hash"]).values_list("payload_json", flat=True).first()
                 if response is None:
                     raise CollectionError("missing_page_evidence")
+                if content_hash(response) != branch["hash"]:
+                    raise CollectionError("checkpoint_evidence_mismatch")
             else:
+                if self.pages >= self.max_pages:
+                    raise Continuation("batch_limit")
+                self.pages += 1
                 try:
                     response = fetch(path, **params, **({"cursor": token} if token else {}))
                 except CollectionError as exc:
@@ -116,7 +253,15 @@ class Progress:
             signature = digest("|".join(str(item.get("id")) for item in items))
             if items and signature == branch.get("previous"):
                 raise CollectionError("non_advancing_page")
-            yield page, response, self._pending(branch, items)
+            self.replaying = "pending" in branch
+            if self.replaying:
+                expected = {str(i):str(item.get("id",""))[:255] for i,item in enumerate(items)}
+                if any(index not in expected or expected[index] != value for index,value in branch["pending"].items()):
+                    raise CollectionError("checkpoint_evidence_mismatch")
+            else:
+                self.page_to_save = (branch, items)
+            self.page_key = (endpoint, f"{locator}:{page}")
+            yield page, response, self.items(branch, items)
             if branch.get("pending"):
                 return  # A failed detail stays pending. Other endpoints may proceed.
             next_token = response.get("next_cursor")
@@ -134,26 +279,21 @@ class Progress:
             if not next_token and type(total) is int and total > branch.get("returned",0)+len(items):
                 raise CollectionError("missing_pagination_cursor")
             if next_token:
-                if not isinstance(next_token, str) or not next_token.strip() or len(next_token) > 2048 or digest(next_token) in branch["seen"]:
-                    raise CollectionError("repeated_pagination_cursor")
                 if not items:
                     raise CollectionError("non_advancing_page")
+                if not isinstance(next_token, str) or not next_token.strip() or len(next_token) > 2048 or digest(next_token) in branch["seen"]:
+                    raise CollectionError("repeated_pagination_cursor")
                 branch["seen"].append(digest(next_token))
             branch.pop("pending", None)
             branch.pop("hash", None)
+            branch.pop("source_id", None)
             branch.update(page=page+1, cursor=next_token, done=not next_token,
                           previous=signature, returned=branch.get("returned",0)+len(items))
             self.save()
             self.pages_completed += 1
 
-    def _pending(self, branch, items):
-        if "pending" not in branch:
-            branch.update(hash=self.last_hash, pending={str(i):str(row.get("id", ""))[:255]
-                                                        for i,row in enumerate(items)})
-            self.save()
-        yield from self.items(branch, items)
-
     def music(self, identifiers):
+        self.music_ids.update(identifiers)
         completed = self.state.setdefault("completed_music", [])
         for music_id in identifiers:
             if music_id in completed:

@@ -83,7 +83,13 @@ def pages(fetch, key, *, cursor=False, max_pages=1000, **params):
                     raise
                 # Retry this exact page once after the HTTP client's short retries.
                 # Previously one exhausted 502 discarded the rest of this branch.
-                time.sleep(5)
+                budget = getattr(exc, "budget", None)
+                if budget:
+                    if budget.retry_after or str(exc) == "http_429":
+                        raise
+                    budget.wait(5)
+                else:
+                    time.sleep(5)
         items = response.get(key)
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
             raise CollectionError("invalid_collection_shape")
@@ -399,7 +405,8 @@ def collect_instagram(locator, fetch):
 
 # Only complete, stable item details are reusable. Profiles, discovery pages and
 # albums containing possibly truncated track lists always refresh on retry.
-REUSABLE_ENDPOINTS = {"track-details", "song-details", "video-details", "spotify-track", "post-details", "tiktok-video"}
+REUSABLE_ENDPOINTS = {"track-details", "song-details", "video-details", "spotify-track", "post-details",
+                      "tiktok-video", "tiktok-music", "tiktok-playlists-details"}
 
 
 class SnapshotCache(dict):
@@ -414,6 +421,9 @@ def cached_fetch(fetch, reuse, *, official=False, platform=""):
         endpoint, external_id = None, None
         if official and path.startswith("/tracks/"):
             endpoint, external_id = "spotify-track", path.rsplit("/", 1)[-1]
+        elif platform == "tiktok" and path in {"/playlists/details", "/music/details"}:
+            endpoint = "tiktok-music" if path == "/music/details" else "tiktok-playlists-details"
+            external_id = str(params.get("music" if path == "/music/details" else "playlist"))
         elif path in {"/tracks/details", "/songs/details", "/videos/details", "/posts/details"}:
             endpoint = path.strip("/").replace("/", "-").replace("tracks-", "track-").replace("songs-", "song-").replace("videos-", "video-").replace("posts-", "post-")
             external_id = str(params.get({"track-details": "track", "song-details": "song", "video-details": "video", "post-details": "post"}[endpoint]))
@@ -434,7 +444,16 @@ def collect(platform, locator, budget, *, reuse=None, music_ids=(), is_artist_mu
         if not catalog_seeds:
             return iter(())
         return collect_audio_features(rapid_audio_client(budget), catalog_seeds, seed_finished=seed_finished, access_state=feature_access, reserve_request=reserve_request or (lambda: True))
-    fetch = omkar_client(platform, budget)
+    client = omkar_client(platform, budget)
+    def fetch(path, **params):
+        # JsonClient already separates transport and retry time. Also time
+        # injected adapters that do not use that client (offline replays).
+        before, waited, started = budget.fetch_seconds, budget.retry_seconds, time.monotonic()
+        try:
+            return client(path, **params)
+        finally:
+            if budget.fetch_seconds == before:
+                budget.fetch_seconds += max(0, time.monotonic()-started-(budget.retry_seconds-waited))
     if reuse is not None:
         fetch = cached_fetch(fetch, reuse, platform=platform)
     if progress is not None:

@@ -41,9 +41,15 @@ def release(pk, token):
 
 
 def fence(job):
-    if job.lease_token and not SyncJob.objects.select_for_update().filter(
-            pk=job.pk, lease_token=job.lease_token, enabled=True, lease_until__gt=timezone.now()).exists():
-        raise Continuation("lease_lost")
+    guard = getattr(job, "_write_guard", None)
+    if guard is None and not job.lease_token:
+        return
+    if guard is None:
+        guard = SyncJob.objects.filter(pk=job.pk, enabled=True, lease_token=job.lease_token)
+    if job.lease_token:
+        guard = guard.filter(lease_until__gt=timezone.now())
+    if not guard.select_for_update(of=("self",)).exists():
+        raise Continuation("lease_lost" if job.lease_token else "job_paused")
 
 
 def recover(job, now):

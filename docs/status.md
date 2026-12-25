@@ -4,6 +4,31 @@ See [dashboard and queue rollout](dashboard-rollout.md), [local performance](das
 and [private reporting](private-reporting.md) for the opt-in working tree changes.
 Earlier dated deployment evidence does not establish their production status.
 
+## Phase 2 local verification against `4b69bff`
+
+The [offline replay](artist-platform-sync.md#phase-2-offline-verification)
+preserved all three incident outcomes in Django and the rebuilt daily image.
+Four separate processes recovered a synthetic interrupted job and matched
+the uninterrupted sources, observations and revisions. The full PostgreSQL
+suite passed 718 tests, with no migration drift and 85 domain models checked.
+Both images built and the isolated worker and cron smoke tests passed.
+
+Five runs per revision of `scripts.benchmark_collection` used 30 zero-latency
+requests, including 24 video details, with real loopback PostgreSQL writes.
+
+| Median | `4b69bff` | Phase 2 |
+|---|---:|---:|
+| SQL calls | 1,557 | 1,433 |
+| SQL time | 618.25 ms | 600.10 ms |
+| Persistence | 992 ms | 963 ms |
+| Total wall time | 1,028.56 ms | 1,034.49 ms |
+
+The change saved 124 SQL calls. Wall times overlapped across runs, with no
+demonstrated end-to-end speedup. The benchmark excludes network latency.
+No live requests, production access or deployment occurred. Use the
+[scheduled run checklist](self-hosted-scrapers.md#next-scheduled-run-checklist)
+to verify provider coverage and dashboard publication after review.
+
 ## Daily collection investigation (2026-12-25 UTC)
 
 The December 24 daily service on `79705d8` started all six private providers.
