@@ -1,0 +1,22 @@
+<section class="panel catalog-section">
+<h2>Private scraper services</h2>
+<p>Based on the last 7 days, up to 20 attempts per job. Probes expire after 26 hours. Services are checked by the coordinator during collection.</p>
+{% for service in services %}
+<details class="catalog-section">
+<summary><strong>scraper-{{ service.platform }}</strong> · {{ service.topology }} · {% if service.paused %}Provider paused · {% endif %}Service {{ service.health }} · Upstream {{ service.upstream }} · {{ service.missing }} stale jobs</summary>
+<p>Last probe {{ service.probe|date:"M j H:i"|default:"unknown" }} · Last attempt {{ service.last|date:"M j H:i"|default:"unknown" }} · Last success {{ service.success|date:"M j H:i"|default:"unknown" }}</p>
+<p>Expected revision <code>{{ service.expected }}</code><br>Observed revision <code>{{ service.observed }}</code><br>Service build <code>{{ service.build|default:"unknown" }}</code></p>
+<p>{{ service.failed }} failed attempts of {{ service.runs|length }} · Mean latency {{ service.latency|default_if_none:"—" }} ms across {{ service.calls }} calls{% if service.cooldown %} · Provider cooldown until {{ service.cooldown|date:"M j H:i" }}{% endif %}</p>
+<p>{{ service.pending }} pending items · {{ service.branches }} unfinished lists · {{ service.music }} pending sounds{% if service.coverage %} · {{ service.coverage|join:", " }}{% endif %}</p>
+{% for failure in service.failures %}<p>{{ failure.endpoint }} · {{ failure.code }} · {{ failure.elapsed }} ms · Request <code>{{ failure.request_id }}</code></p>{% endfor %}
+{% if service.jobs %}
+<form class="record-actions" method="post" action="{% url 'portal:collection-provider-action' service.platform %}">{% csrf_token %}
+<input type="hidden" name="version" value="{{ service.version }}">
+<a class="button button-secondary" href="?provider={{ service.platform }}#jobs">View artist jobs</a>
+{% if service.paused %}<button class="button button-secondary" name="action" value="resume">Resume provider</button>{% else %}<button class="button button-secondary" name="action" value="pause">Pause provider</button>{% endif %}
+</form>
+{% else %}<p>No eligible jobs configured.</p>{% endif %}
+</details>
+{% endfor %}
+</section>
+<h2 id="jobs">Artist jobs</h2>

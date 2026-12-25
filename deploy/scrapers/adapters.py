@@ -91,6 +91,15 @@ def cache_musixmatch(lookup):
     lookup.track_object = cached
 
 
+def reported_status(exc):
+    # Only an actual transport response supplies an HTTP status. Exception
+    # strings and the adapter's own service status are never upstream evidence.
+    if isinstance(exc, PublicPageDenied):
+        exc = exc.__cause__
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status if type(status) is int and 100 <= status < 600 else None
+
+
 def install(platform, routes):
     if platform not in {'instagram', 'musixmatch', 'tiktok'}:
         return
@@ -115,13 +124,13 @@ def install(platform, routes):
 
     @wraps(original)
     def call(*args, **kwargs):
-        code = None
+        code = upstream = None
         arguments = list(args)
         index = 1 if platform == 'instagram' else 2
         fn = arguments[index]
 
         def guarded(*a, **kw):
-            nonlocal code
+            nonlocal code, upstream
             try:
                 result = fn(*a, **kw)
                 if platform == 'musixmatch' and arguments[0] == '/tracks/lyrics' and isinstance(result, dict) and isinstance(result.get('track'), dict):
@@ -135,12 +144,15 @@ def install(platform, routes):
                         result['track']['external_ids'] = parsed.get('external_ids')
                 return result
             except Exception as exc:
+                upstream = reported_status(exc)
                 code = classify(exc)
                 raise
 
         arguments[index] = guarded
         result = original(*arguments, **kwargs)
         status = routes.response.status_code
+        if upstream and hasattr(routes.response, "set_header"):
+            routes.response.set_header("X-Bounced-Upstream-Status", str(upstream))
         if status >= 400:
             # Retain validation/not-found status codes. Never return raw upstream
             # exception strings, which can contain proxy credentials or tokens.

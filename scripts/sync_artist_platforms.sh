@@ -1,7 +1,7 @@
 #!/bin/sh
 # Railway cron entrypoint: one finite run, no web server or migrations.
 set -eu
-if [ "${ARTIST_SCRAPER_MODE:-hosted}" = "self_hosted" ]; then
+if [ "${ARTIST_SCRAPER_MODE:-hosted}" = "self_hosted" ] && [ -z "${ARTIST_REMOTE_SCRAPERS:-}" ]; then
   python manage.py check_scraper_backends --probe --streaming-only
 fi
 python manage.py verify_official_artist_links --apply
@@ -12,4 +12,4 @@ exec python manage.py sync_artist_platforms --apply \
   --time-limit "${ARTIST_SYNC_TIME_LIMIT:-7200}" \
   --job-time-limit "${ARTIST_SYNC_JOB_TIME_LIMIT:-300}" \
   --job-limit "${ARTIST_SYNC_JOB_LIMIT:-250}" \
-  --social-rounds "${ARTIST_SYNC_SOCIAL_ROUNDS:-3}"
+  --social-rounds "${ARTIST_SYNC_SOCIAL_ROUNDS:-3}" "$@"

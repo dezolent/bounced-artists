@@ -79,7 +79,7 @@ def pages(fetch, key, *, cursor=False, max_pages=1000, **params):
                 response = fetch(**params) if cursor else fetch(page=page, **params)
                 break
             except CollectionError as exc:
-                if attempt or safe_error_code(exc) not in {"http_429", "http_500", "http_502", "http_503", "http_504", "network_error"}:
+                if attempt or getattr(exc, "private", False) or safe_error_code(exc) not in {"http_429", "http_500", "http_502", "http_503", "http_504", "network_error"}:
                     raise
                 # Retry this exact page once after the HTTP client's short retries.
                 # Previously one exhausted 502 discarded the rest of this branch.
@@ -115,6 +115,10 @@ def failure(endpoint, external_id, error):
     # Budget exhaustion is invocation-wide; an invalid credential cannot improve
     # by trying every item in the same provider account.
     code = safe_error_code(error)
+    if getattr(error, "private", False):
+        from .private import IDENTITY, UNAVAILABLE
+        if code in IDENTITY | UNAVAILABLE:
+            raise error
     if isinstance(error, Continuation):
         raise error
     if code in {"request_limit", "job_request_limit", "time_limit", "job_time_limit", "missing_omkar_credentials", "invalid_request_path"}:

@@ -7,7 +7,7 @@ import re
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 class CollectionError(Exception):
@@ -19,6 +19,10 @@ PROVIDER_ERROR_CODES = frozenset({
 })
 
 SAFE_ERROR_CODES = {
+    "service_unauthorized", "service_timeout", "service_busy", "service_dns", "service_connection",
+    "invalid_service_response", "service_wrong_revision", "service_wrong_provider", "service_contract_mismatch",
+    "service_trace_mismatch", "service_build_changed", "unsafe_backend_switch", "invalid_provider_selection",
+    "persistence_error", "invalid_request", "provider_rate_limited",
     "invalid_checkpoint", "checkpoint_evidence_mismatch", "invalid_social_rounds", "interrupted",
     "missing_page_evidence", "expired_pagination_cursor", "non_advancing_page", "batch_limit",
     "job_paused", "lease_lost", "provider_throttled", "shared_request_limit", "unexpected_collection_error",
@@ -65,6 +69,7 @@ class Budget:
         self.used = 0
         self.retry_after = 0
         self.retries = 0
+        self.service_stats = {"calls":0, "elapsed_ms":0, "failures":[]}
         self.retry_seconds = 0.0
         self.fetch_seconds = 0.0
         self.reserve = None
@@ -113,7 +118,7 @@ REQUEST_ENDPOINTS = {
     "/music/details", "/music/videos", "/playlists/videos", "/playlists/details",
     "/tracks/lyrics",
 }
-ENDPOINT_NAMES = {path.strip("/").replace("/", "-") for path in REQUEST_ENDPOINTS} | {"spotify-track", "spotify-audio-features", "musixmatch-track-lyrics", "request"}
+ENDPOINT_NAMES = {path.strip("/").replace("/", "-") for path in REQUEST_ENDPOINTS} | {"ready", "spotify-track", "spotify-audio-features", "musixmatch-track-lyrics", "request"}
 
 
 def request_endpoint(path):
@@ -133,7 +138,7 @@ class JsonClient:
         self.origin = origin
         self.headers = headers or {}
         self.budget = budget or Budget()
-        self.opener = build_opener(NoRedirect())
+        self.opener = build_opener(ProxyHandler({}), NoRedirect()) if provider_errors else build_opener(NoRedirect())
         self.provider_errors = provider_errors
         self.rapid_audio_errors = rapid_audio_errors
         self.cache_rate_limits = cache_rate_limits
@@ -237,11 +242,16 @@ class JsonClient:
 
 
 def omkar_client(platform, budget):
-    from .backends import scraper_backend
-    backend = scraper_backend(platform)
+    from .backends import scraper_backend, topology
+    backend = scraper_backend(platform, hosted=getattr(budget, "hosted_fallback", False))
     if backend.mode not in {"hosted", "self_hosted"}:
         raise CollectionError("unsupported_platform")
     if backend.mode == "self_hosted":
+        if platform in topology()[0] or os.environ.get("ARTIST_SCRAPER_CONTRACT"):
+            from .private import PrivateClient
+            client = PrivateClient(platform, budget)
+            client.get("/ready")
+            return client.get
         return JsonClient(backend.origin, {}, budget, provider_errors=True,
             cache_rate_limits=platform in {'youtube', 'instagram', 'tiktok'}).get
     key = os.environ.get("OMKAR_API_KEY")

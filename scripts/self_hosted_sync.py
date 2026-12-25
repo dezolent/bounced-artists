@@ -5,27 +5,21 @@ import http.client
 import json
 import os
 from pathlib import Path
+import secrets
 import signal
 import socket
 import subprocess
 import sys
 import time
+from uuid import UUID
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = APP_ROOT / 'deploy/scrapers/sources.json'
 PROVIDER_HOME = Path('/opt/provider-python')
 SOURCE_ROOT = Path('/opt/scrapers')
 SOCIAL_PROVIDERS = frozenset({'youtube', 'instagram', 'tiktok'})
-# Only names read by the pinned sources' config.py modules. Optional upstream
-# tokens are intentional; Django's official Spotify client credentials are not.
-PROVIDER_ENVIRONMENT = {
-    'spotify': frozenset({'SPOTIFY_PROXY'}),
-    'apple_music': frozenset({'APPLE_MUSIC_PROXY', 'APPLE_MUSIC_TOKEN'}),
-    'youtube': frozenset({'YOUTUBE_PROXY'}),
-    'soundcloud': frozenset({'SOUNDCLOUD_PROXY', 'SOUNDCLOUD_CLIENT_ID'}),
-    'tiktok': frozenset({'TIKTOK_PROXY'}),
-    'instagram': frozenset({'INSTAGRAM_PROXY'}),
-}
+sys.path.insert(0, str(APP_ROOT))
+from deploy.scrapers.contract import ENVIRONMENT as PROVIDER_ENVIRONMENT, VERSION, selection
 
 
 class RuntimeFailure(Exception):
@@ -48,7 +42,9 @@ def healthy(port, revision):
     try:
         connection.request('GET', '/__bounced_health')
         response = connection.getresponse()
-        return response.status == 200 and json.loads(response.read(256)) == {'revision': revision}
+        body = json.loads(response.read(1024))
+        return (response.status == 200 and isinstance(body, dict) and body.get("revision") == revision
+                and body.get("contract") == VERSION and body.get("status") == "ok")
     except (OSError, ValueError, http.client.HTTPException):
         return False
     finally:
@@ -78,10 +74,18 @@ def stop_children(children):
 
 def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT,
                 command=None, environment=None, ready_timeout=60, health_only=False, worker=False):
-    """Start all providers, verify imports/health, run the bounded existing sync."""
+    """Start bundled providers, verify imports/health, run the bounded existing sync."""
     environment = dict(os.environ if environment is None else environment)
+    try:
+        remote = selection(environment.get("ARTIST_REMOTE_SCRAPERS"))
+        fallback = selection(environment.get("ARTIST_HOSTED_FALLBACK"))
+        if not fallback <= remote:
+            raise ValueError
+    except ValueError:
+        raise RuntimeFailure("invalid_provider_selection") from None
+    sources = [s for s in sources if s["platform"].replace("_", "-") not in remote]
     provider_python = provider_home / 'bin/python3.12'
-    if not provider_python.is_file():
+    if sources and not provider_python.is_file():
         raise RuntimeFailure('Isolated Python 3.12 runtime is missing')
     # Streaming readiness is mandatory; a broken social source must not block it.
     all_sources = sources
@@ -100,7 +104,7 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 probe.bind(('127.0.0.1', source['port']))
         except (RuntimeFailure, OSError):
-            if source['platform'] not in SOCIAL_PROVIDERS or health_only:
+            if health_only or (not remote and source['platform'] not in SOCIAL_PROVIDERS):
                 raise
             unavailable.add(source['platform'])
             continue
@@ -122,7 +126,11 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
             child_env = {key: value for key, value in environment.items()
                          if key in ('HOME', 'LANG', 'TZ', 'PATH', 'SSL_CERT_FILE', 'SSL_CERT_DIR')
                          or key in allowed}
-            child_env.update(PYTHONHOME=str(provider_home),
+            token = secrets.token_urlsafe(36)
+            environment["ARTIST_SCRAPER_"+source["platform"].upper()+"_TOKEN"] = token
+            child_env.update(SCRAPER_TOKEN=token,
+                             RAILWAY_GIT_COMMIT_SHA=environment.get("RAILWAY_GIT_COMMIT_SHA", ""),
+                             PYTHONHOME=str(provider_home),
                              LD_LIBRARY_PATH=str(provider_home / 'lib'),
                              PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1',
                              PORT=str(source['port']))
@@ -130,9 +138,9 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
                 children.append(subprocess.Popen(
                     [str(provider_python), str(APP_ROOT / 'deploy/scrapers/serve.py'), str(source['port'])],
                     cwd=source_root / source['platform'], env=child_env,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
+                    stdout=None, stderr=subprocess.DEVNULL, start_new_session=True))
             except OSError:
-                if source['platform'] not in SOCIAL_PROVIDERS or health_only:
+                if health_only or (not remote and source['platform'] not in SOCIAL_PROVIDERS):
                     raise
                 unavailable.add(source['platform'])
                 children.append(None)
@@ -141,7 +149,7 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
         while pending:
             for index, child in enumerate(children):
                 if child is not None and child.poll() is not None:
-                    if sources[index]['platform'] in SOCIAL_PROVIDERS and not health_only:
+                    if (remote or sources[index]['platform'] in SOCIAL_PROVIDERS) and not health_only:
                         unavailable.add(sources[index]['platform'])
                         pending.discard(index)
                         continue
@@ -152,16 +160,22 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
                 if healthy(source['port'], source['revision']):
                     pending.remove(index)
             if pending and time.monotonic() >= deadline:
-                if health_only or any(sources[index]['platform'] not in SOCIAL_PROVIDERS for index in pending):
+                if health_only or not remote and any(sources[index]['platform'] not in SOCIAL_PROVIDERS for index in pending):
                     raise RuntimeFailure('Private provider readiness timed out')
                 unavailable.update(sources[index]['platform'] for index in pending)
                 pending.clear()
             if pending:
                 time.sleep(0.1)
         ready_count = sum(source['platform'] not in unavailable for source in sources)
-        print(f'Self-hosted scraper runtime ready ({ready_count} private providers).', flush=True)
+        print(json.dumps({"event":"bundled_providers_ready", "level":"info", "bundled":ready_count,
+                          "remote":sorted(remote), "message":f"Self-hosted scraper runtime ready ({ready_count} private providers)."}), flush=True)
         if health_only:
+            if remote:
+                from provenance.collectors.private import check_remote
+                if not check_remote(remote):
+                    raise RuntimeFailure("remote_probe_failed")
             return 0
+        environment["ARTIST_SCRAPER_CONTRACT"] = VERSION
         environment['ARTIST_SCRAPER_MODE'] = 'self_hosted'
         environment['ARTIST_SCRAPER_UNAVAILABLE'] = ','.join(sorted(unavailable))
         for header, variable in (('X-RapidAPI-Host', 'X_RAPIDAPI_HOST'),
@@ -189,20 +203,20 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
                 source = sources[index]
                 if probe and child is not None and source['platform'] not in unavailable:
                     failures[index] = 0 if healthy(source['port'], source['revision']) else failures.get(index, 0)+1
-                    if failures[index] >= 3:
+                    if failures[index] >= 3 and not remote:
                         raise RuntimeFailure(f"Provider unhealthy: {source['platform']}")
                 if child is not None and child.poll() is not None:
-                    if worker and source['platform'] not in unavailable:
+                    if worker and not remote and source['platform'] not in unavailable:
                         raise RuntimeFailure(f"Provider exited during collection: {source['platform']}")
-                    if sources[index]['platform'] in SOCIAL_PROVIDERS:
+                    if remote or sources[index]['platform'] in SOCIAL_PROVIDERS:
                         unavailable.add(sources[index]['platform'])
                         continue
                     raise RuntimeFailure(f"Provider exited during sync: {sources[index]['platform']}",
                                          exit_code(child.returncode) or 1)
             time.sleep(0.1)
         if unavailable:
-            print(json.dumps({'level': 'error', 'event': 'social_provider_unavailable',
-                'message': 'Social provider unavailable', 'platforms': sorted(unavailable)}), flush=True)
+            print(json.dumps({'level': 'error', 'event': 'provider_unavailable',
+                'message': 'Bundled provider unavailable', 'platforms': sorted(unavailable)}), flush=True)
         return exit_code(sync.returncode) or bool(unavailable)
     except InterruptedRun as exc:
         return 128 + exc.signum
@@ -227,9 +241,15 @@ def main():
     parser.add_argument('--health-check-only', action='store_true',
                         help='Import and health-check providers without contacting platforms or the database.')
     parser.add_argument('--worker', action='store_true', help='Supervise one private collection worker and its providers.')
+    parser.add_argument("--retry-job", type=UUID, help="Only retry a due, previously failed job.")
     args = parser.parse_args()
+    if args.retry_job and (args.worker or args.health_check_only):
+        parser.error("A targeted retry requires the finite cron coordinator.")
     try:
-        return run_runtime(json.loads(MANIFEST.read_text()), health_only=args.health_check_only, worker=args.worker)
+        command = (["sh", "scripts/sync_artist_platforms.sh", "--retry-job", str(args.retry_job)]
+                   if args.retry_job else None)
+        return run_runtime(json.loads(MANIFEST.read_text()), command=command,
+                           health_only=args.health_check_only, worker=args.worker)
     except (RuntimeFailure, OSError) as exc:
         # No exception details: upstream errors can contain credentials or payloads.
         detail = str(exc) if isinstance(exc, RuntimeFailure) else 'runtime_io_error'

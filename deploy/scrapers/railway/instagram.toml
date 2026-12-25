@@ -1,0 +1,40 @@
+# Operator reference for Railway Settings. No automatic infrastructure changes.
+[service]
+name = "scraper-instagram"
+root = "/"
+privateOnly = true
+serverless = false
+requiredSecret = "SCRAPER_TOKEN"
+
+[variables]
+SCRAPER_PROVIDER = "instagram"
+PORT = "8080"
+
+[coordinator]
+key = "instagram"
+ARTIST_SCRAPER_INSTAGRAM_URL = "http://scraper-instagram.railway.internal:8080"
+ARTIST_SCRAPER_INSTAGRAM_REVISION = "55c98ff55b1ab671ef95c77aa1cbfa50494b74ed"
+credentialVariable = "ARTIST_SCRAPER_INSTAGRAM_TOKEN"
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/scrapers/Provider.Dockerfile"
+watchPatterns = [
+  "/deploy/scrapers/Provider.Dockerfile*",
+  "/deploy/scrapers/requirements.txt",
+  "/deploy/scrapers/sources.json",
+  "/deploy/scrapers/fetch_sources.py",
+  "/deploy/scrapers/select_source.py",
+  "/deploy/scrapers/contract.py",
+  "/deploy/scrapers/serve.py",
+  "/deploy/scrapers/adapters.py",
+  "/deploy/scrapers/railway/instagram.toml",
+]
+
+[deploy]
+startCommand = "python /runtime/serve.py"
+healthcheckPath = "/health"
+healthcheckTimeout = 90
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
+numReplicas = 1

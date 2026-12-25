@@ -8,11 +8,13 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from analytics.health import status
+from analytics.health import service_history, status
 from analytics.models import DashboardSnapshot
 from analytics.snapshots import request_refresh
 from artists.customer_workspaces import collection_artists
 from provenance.collectors.http import CollectionError
+from provenance.collectors.backends import SCRAPER_PLATFORMS
+from provenance.collectors.catalog_services import enrichment_platform
 from provenance.collectors.checkpoints import CHECKPOINT_ERRORS
 from provenance.collectors.runner import JOB_TYPE, job_profile
 from provenance.models import AuditEvent, CollectionBudget, SyncJob, SyncRun
@@ -34,8 +36,15 @@ def index(request):
             row["cooldown"] = cooldowns.get(row["provider"])
             row["version"] = signing.dumps([str(row["job"]),str(request.user.pk),row["revision"]],salt=SALT)
             rows.append(row)
+    services = list(service_history(rows,timezone.now()))
+    for service in services:
+        versions = sorted([str(row["job"]),row["revision"]] for row in service["jobs"])
+        service["version"] = signing.dumps([service["platform"],str(request.user.pk),versions],salt=SALT+".provider")
+    selected = request.GET.get("provider")
+    if selected in SCRAPER_PLATFORMS:
+        rows = [row for row in rows if row["provider"] == selected]
     page = Paginator(rows,25).get_page(request.GET.get("page"))
-    return render(request,"portal/collection.html",context(request,page_obj=page))
+    return render(request,"portal/collection.html",context(request,page_obj=page,services=services))
 
 
 @operator_required
@@ -75,7 +84,7 @@ def action(request, job_id):
         fields.append("enabled")
     elif task=="retry":
         run = SyncRun.objects.filter(sync_job=job).order_by("-created_at","-pk").first()
-        if (not job.enabled or not run or run.status!="failed" or
+        if (job.cursor_json.get("provider_paused") or not job.enabled or not run or run.status!="failed" or
                 (job.lease_until and job.lease_until>timezone.now())):
             return HttpResponse(status=409)
         if run.error_summary in CHECKPOINT_ERRORS:
@@ -108,4 +117,39 @@ def action(request, job_id):
     AuditEvent.objects.create(organization=artist.organization,user=request.user,
         action="collection."+task,target_label=str(job.pk),change_json=changes)
     messages.success(request,"Collection settings updated. Pending work runs on the next eligible cycle.")
+    return redirect("portal:collection-operations")
+
+
+@operator_required
+@require_POST
+@transaction.atomic
+def provider_action(request, platform):
+    task = request.POST.get("action")
+    if platform not in SCRAPER_PLATFORMS or task not in {"pause","resume"}:
+        return HttpResponseBadRequest()
+    try:
+        version = signing.loads(request.POST.get("version",""),salt=SALT+".provider",max_age=1800)
+    except signing.BadSignature:
+        return HttpResponseBadRequest()
+    scoped = SyncJob.objects.select_for_update(of=("self",)).select_related(
+        "connection__artist","connection__service").filter(job_type=JOB_TYPE,
+        connection__artist__in=collection_artists(),connection__service__slug=platform).order_by("pk")
+    jobs = [job for job in scoped if enrichment_platform(job)==platform and
+            job.connection.organization_id == job.connection.artist.organization_id]
+    versions = sorted([str(job.pk), job.updated_at.isoformat()] for job in jobs)
+    if not jobs or version != [platform,str(request.user.pk),versions]:
+        return HttpResponse(status=409)
+    if (task=="resume") != any(job.cursor_json.get("provider_paused") for job in jobs):
+        return HttpResponse(status=409)
+    for job in jobs:
+        # This flag is independent of each operator's enabled/blocked state.
+        if task=="pause":
+            job.cursor_json["provider_paused"] = True
+        else:
+            job.cursor_json.pop("provider_paused",None)
+        job.save(update_fields=["cursor_json","updated_at"])
+        AuditEvent.objects.create(organization=job.connection.organization,user=request.user,
+            action="collection.provider_"+task,target_label=str(job.pk),
+            change_json={"platform":platform,"enabled":job.enabled})
+    messages.success(request,"Provider collection settings updated. Individual pauses are preserved.")
     return redirect("portal:collection-operations")

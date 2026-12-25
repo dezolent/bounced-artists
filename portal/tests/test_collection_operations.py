@@ -98,3 +98,54 @@ class CollectionTests(TestCase):
         self.assertContains(insights, "interrupted")
         self.assertContains(insights, "2 pending items")
         self.assertNotContains(insights, "· running")
+
+    def test_provider_pause_is_signed_audited_and_preserves_individual_pauses(self):
+        other = SyncJob.objects.create(connection=self.job.connection, job_type=self.job.job_type,
+            enabled=False, cursor_json={"profile_link_id":str(self.link.pk), "blocked":True})
+        enrichment = SyncJob.objects.create(connection=self.job.connection, job_type=self.job.job_type,
+            enabled=True, cursor_json={"enrichment":"spotify-audio-features"})
+        url = reverse("portal:collection-provider-action",args=["spotify"])
+        def form(action):
+            services = self.client.get(self.index).context["services"]
+            self.assertEqual(len(services),6)
+            return {"action":action, "version":next(s["version"] for s in services if s["platform"]=="spotify")}
+        data = form("pause")
+        self.assertEqual(self.client.get(url).status_code,405)
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.force_login(self.staff)
+        self.assertEqual(csrf.post(url,data).status_code,403)
+        self.assertRedirects(self.client.post(url,data),self.index)
+        self.assertEqual(self.client.post(url,data).status_code,409)
+        self.job.refresh_from_db()
+        self.assertTrue(self.job.cursor_json["provider_paused"])
+        enrichment.refresh_from_db()
+        self.assertNotIn("provider_paused",enrichment.cursor_json)
+        self.assertRedirects(self.client.post(url,form("resume")),self.index)
+        other.refresh_from_db()
+        self.assertFalse(other.enabled)
+        self.assertEqual(other.cursor_json,{"profile_link_id":str(self.link.pk),"blocked":True})
+        self.assertEqual(AuditEvent.objects.filter(action__startswith="collection.provider_").count(),4)
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.post(url,data).status_code,403)
+
+    def test_bounded_history_redaction_stale_and_upstream_health(self):
+        from uuid import uuid4
+        from unittest.mock import patch
+        now = timezone.now()
+        request_id = str(uuid4())
+        counts = {"topology":"remote","scraper_revision":"a"*40,"service_stats":{
+            "probe_at":now.isoformat(),"probe_error":"","observed_revision":"a"*40,
+            "elapsed_ms":20,"calls":2,"failures":[{"endpoint":"artists-details","request_id":request_id,
+            "error_code":"provider_upstream_error","body":"SECRET_BODY","status":502,"elapsed_ms":15}]}}
+        SyncRun.objects.bulk_create([SyncRun(sync_job=self.job,started_at=now,status="failed",
+                                                counts_json=counts) for _ in range(22)])
+        with patch("provenance.collectors.private.exchange", side_effect=AssertionError("web I/O")):
+            response=self.client.get(self.index)
+        self.assertContains(response,request_id)
+        self.assertContains(response,"Service ready")
+        self.assertContains(response,"Upstream rejected or unavailable")
+        self.assertContains(response,"20 failed attempts of 20")
+        self.assertNotContains(response,"SECRET_BODY")
+        counts["service_stats"]["probe_at"] = (now-timedelta(hours=27)).isoformat()
+        SyncRun.objects.filter(sync_job=self.job).update(counts_json=counts)
+        self.assertContains(self.client.get(self.index),"Service stale")

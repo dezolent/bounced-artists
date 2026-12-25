@@ -10,7 +10,7 @@ from provenance.collectors.http import safe_error_code, ENDPOINT_NAMES
 from provenance.models import SyncJob, SyncRun
 
 
-OUTCOMES = {"complete","continuation","partial","provider_limit","authentication","unexpected",
+OUTCOMES = {"configuration","complete","continuation","partial","provider_limit","authentication","unexpected",
             "transient","blocked","running","quota","interrupted","invalid_checkpoint","invalid_schema"}
 ENDPOINTS = set(ENDPOINT_NAMES) | {"tiktok-video","tiktok-music","tiktok-usage-video","post-details",
     "tiktok-users-videos","tiktok-users-playlists","tiktok-playlists-details","tiktok-music-videos",
@@ -75,7 +75,96 @@ def status(artist, *, staff=False):
             coverage=coverage, items=number(counts.get("processed")),
             limited=bool(counts.get("provider_limits")), paused=paused, failed=bool(run and run.status=="failed"))
         if staff:
+            data["provider_paused"] = job.cursor_json.get("provider_paused") is True
+            data["dispatch"] = "queue dispatch" if counts.get("dispatch") == "queue" else "scheduled cron"
             data["revision"] = job.updated_at.isoformat()
             data["active"] = bool(job.lease_until and job.lease_until>timezone.now())
             data["can_manage"] = job.job_type=="daily_public_platform"
         yield data
+
+
+def service_history(rows, now):
+    """At most 20 attempts per scoped base job over seven days, no service I/O."""
+    from django.db.models import F, Window
+    from django.db.models.functions import RowNumber
+    from django.utils.dateparse import parse_datetime
+    from deploy.scrapers.contract import PLATFORMS, revision, trace_id
+
+    services = {key:dict(platform=key, jobs=[], runs=[], last=None, success=None, probe=None,
+                         calls=0, latency=0, failed=0, failures=[], topology="unknown",
+                         expected="unknown", observed="unknown", paused=False, upstream="unknown",
+                         health="unknown", coverage=[], pending=0, branches=0, music=0, missing=0)
+                for key in sorted(PLATFORMS)}
+    by_job = {}
+    for row in rows:
+        service = services.get(row["provider"])
+        if not service or not row["can_manage"]:
+            continue
+        row["history"] = []
+        by_job[row["job"]] = row
+        service["jobs"].append(row)
+        service["paused"] |= row["provider_paused"]
+        service["cooldown"] = row["cooldown"]
+        for key, field in (("last","last_attempt"),("success","success")):
+            if row[field] and (not service[key] or row[field]>service[key]):
+                service[key] = row[field]
+        service["coverage"].extend(row["coverage"])
+        for key in ("pending","branches","music"):
+            service[key] += row[key] or 0
+        if row["stale"]:
+            service["missing"] += 1
+    history = SyncRun.objects.filter(sync_job_id__in=by_job, created_at__gte=now-timedelta(days=7)).annotate(
+        position=Window(RowNumber(),partition_by=[F("sync_job_id")],
+                        order_by=[F("created_at").desc(),F("id").desc()])).filter(position__lte=20).order_by("-created_at","-id")
+    for run in history:
+        row = by_job[run.sync_job_id]
+        service = services[row["provider"]]
+        counts = run.counts_json if isinstance(run.counts_json,dict) else {}
+        stats = counts.get("service_stats")
+        stats = stats if isinstance(stats,dict) else {}
+        if not service["runs"]:
+            mode = counts.get("topology")
+            service["topology"] = mode if mode in ("bundled","remote","hosted") else "unknown"
+            service["expected"] = revision(counts.get("expected_revision", counts.get("scraper_revision")))
+        if not service["probe"] and isinstance(stats.get("probe_at"), str):
+            try:
+                stamp = parse_datetime(stats["probe_at"])
+            except (ValueError, OverflowError):
+                stamp = None
+            if stamp and timezone.is_aware(stamp) and stamp <= now:
+                service.update(probe=stamp, observed=revision(stats.get("observed_revision")),
+                               build=revision(stats.get("service_build")),
+                               health="stale" if stamp < now-timedelta(hours=26) else
+                               safe_error_code(stats["probe_error"]) if stats.get("probe_error") else "ready")
+        calls = number(stats.get("calls")) or 0
+        service["calls"] += calls
+        service["latency"] += number(stats.get("elapsed_ms")) or 0
+        if run.status == "failed":
+            service["failed"] += 1
+        failures = []
+        samples = stats.get("failures", [])
+        for sample in samples[-5:] if isinstance(samples,list) else ():
+            if not isinstance(sample,dict) or not trace_id(sample.get("request_id")):
+                continue
+            endpoint = sample.get("endpoint")
+            failures.append(dict(endpoint=endpoint if isinstance(endpoint,str) and endpoint in ENDPOINTS else "request",
+                request_id=trace_id(sample["request_id"]), code=safe_error_code(sample.get("error_code")),
+                elapsed=number(sample.get("elapsed_ms")), status=number(sample.get("status"))))
+        if not service["runs"] and failures and failures[-1]["code"].startswith("service_"):
+            service["health"] = failures[-1]["code"] if run.created_at >= now-timedelta(hours=26) else "stale"
+        if not service["runs"] and calls and run.created_at >= now-timedelta(hours=26):
+            if run.status == "succeeded" and not counts.get("hosted_fallback"):
+                service["upstream"] = "data received"
+            elif any(f["code"].startswith(("provider_", "http_")) for f in failures):
+                service["upstream"] = "rejected or unavailable"
+        entry = dict(id=run.pk, started=run.started_at, result=receipt_outcome(run) or run.status,
+                     error=safe_error_code(run.error_summary) if run.error_summary else "",
+                     fallback=counts.get("hosted_fallback") is True, failures=failures,
+                     requests=number(counts.get("requests")), elapsed=number(counts.get("elapsed_seconds")))
+        row["history"].append(entry)
+        service["runs"].append(entry)
+        service["failures"].extend(failures)
+    for service in services.values():
+        service["failures"] = service["failures"][:5]
+        service["latency"] = round(service["latency"]/service["calls"]) if service["calls"] else None
+    return services.values()

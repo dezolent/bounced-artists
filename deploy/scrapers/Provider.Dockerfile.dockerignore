@@ -1,0 +1,11 @@
+**
+!deploy/
+!deploy/scrapers/
+!deploy/scrapers/Provider.Dockerfile
+!deploy/scrapers/requirements.txt
+!deploy/scrapers/sources.json
+!deploy/scrapers/fetch_sources.py
+!deploy/scrapers/select_source.py
+!deploy/scrapers/serve.py
+!deploy/scrapers/adapters.py
+!deploy/scrapers/contract.py

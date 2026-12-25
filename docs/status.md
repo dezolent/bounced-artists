@@ -4,6 +4,36 @@ See [dashboard and queue rollout](dashboard-rollout.md), [local performance](das
 and [private reporting](private-reporting.md) for the opt-in working tree changes.
 Earlier dated deployment evidence does not establish their production status.
 
+## Phase 3A local verification against `3634b79`
+
+The [private scraper rollout guide](scraper-services.md) includes the
+six settings profiles, exact pins, offline commands, staged cutover,
+troubleshooting and rollback. No live provider call, Railway operation
+or production change was made.
+
+Each of the six single-source images imported its pinned source and passed
+readiness as UID 10001 with networking disabled. All six bundled imports
+also passed. The isolated Compose replay used substitute Bottle routes behind
+the same authenticated service boundary and a disposable PostgreSQL instance.
+
+| Scenario | Jobs completed | HTTP attempts including probes | Sources in DB | Observations | Published scopes | Exit |
+|---|---:|---:|---:|---:|---:|---:|
+| Each of nine healthy topologies | 6/6 | 37 | 31 | 12 | 4 | 0 |
+| Instagram and TikTok upstream failures | 4/6 | 33 | 27 | 8 | 4 | 1 |
+| Spotify service stopped | 5/6 | 33 | 27 | 11 | 4 | 1 |
+| Instagram interrupted mid-page | 5/6 | 34 | 27 | 9 | 4 | 1 |
+| Only Instagram retried after restart | 1/1 | 6 | 31 | 12 | 4 | 0 |
+
+The healthy cases were all bundled, each provider alone moved to a
+private service, all three social providers remote, and all six remote.
+Source hashes, values, revisions and dashboard contents matched across
+these cases and after retry, normalizing dashboard timestamps to dates.
+Only Instagram IDs 2 and 3 remained pending on the interrupted posts page.
+The other five provider container IDs stayed unchanged during an isolated
+Instagram rebuild and rollback. Standalone replays correlated both log
+lines on every service. Live capacity, network routing and upstream access
+still require observation after activation.
+
 ## Phase 2 local verification against `4b69bff`
 
 The [offline replay](artist-platform-sync.md#phase-2-offline-verification)

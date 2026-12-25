@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from django.db.models import Exists, Max, Q
 from django.utils import timezone
 
@@ -19,7 +19,10 @@ from provenance.models import AuditEvent, EntityTarget, ReviewCandidate, ReviewI
 from provenance.validation import SECRET_KEYS
 from .checkpoints import CHECKPOINT_ERRORS, Continuation, Progress, content_hash, profile_scope
 from .http import Budget, CollectionError, ENDPOINT_NAMES, safe_error_code
-from .backends import scraper_backend
+from .backends import scraper_backend, topology
+from .cutover import select_backend
+from .private import UNAVAILABLE
+from deploy.scrapers.contract import category, utc
 from .providers import PLATFORMS, REUSABLE_ENDPOINTS, SnapshotCache, collect, profile_locator
 from . import catalog as catalog_discovery
 from .catalog_services import enrichment_platform
@@ -327,13 +330,13 @@ def same_day_snapshots(job, now, *, fingerprint=None):
     ).order_by("collector", "object_type", "external_id", "-observed_at", "-created_at", "-id").distinct("collector", "object_type", "external_id")
 
 
-def profile_fingerprint(platform, url):
+def profile_fingerprint(platform, url, *, backend=None):
     locator = profile_locator({"spotify-audio-features":"spotify", "musixmatch":"spotify"}.get(platform,platform), url)
     if platform == "apple-music":
         # Song details vary by storefront even when the artist ID is unchanged.
         country = urlsplit(url).path.strip("/").split("/")[0].lower()
         locator = f"{country}:{locator}"
-    backend = scraper_backend(platform)
+    backend = backend or scraper_backend(platform)
     suffix = "" if backend.mode == "hosted" else f"\0{backend.identity}"
     return hashlib.sha256(f"{platform}\0{locator}{suffix}".encode()).hexdigest()
 
@@ -346,7 +349,9 @@ def retry_snapshots(job, now, force, *, fingerprint=None):
         if not link:
             return cache
         fingerprint = profile_fingerprint(enrichment_platform(job), link.url)
-    previous = SyncRun.objects.filter(sync_job=job).order_by("-started_at", "-created_at", "-id").first()
+    previous = SyncRun.objects.filter(sync_job=job).exclude(
+        error_summary__in=["invalid_scraper_backend", "invalid_scraper_url", "missing_scraper_url", "unsafe_backend_switch"]
+    ).order_by("-started_at", "-created_at", "-id").first()
     if force or not previous or previous.status != "failed" or previous.counts_json.get("profile_fingerprint") != fingerprint:
         return cache
     for endpoint, external_id, payload in same_day_snapshots(job, now).filter(
@@ -375,7 +380,7 @@ def eligible_job(pk, *, force=False):
     if not force:
         jobs = jobs.filter(Q(next_run_at__isnull=True) | Q(next_run_at__lte=timezone.now()))
     job = jobs.select_related("connection__artist", "connection__service", "connection__organization").first()
-    if (not job or not isinstance(job.cursor_json, dict) or (job.cursor_json.get("blocked") and not force)
+    if (not job or not isinstance(job.cursor_json, dict) or job.cursor_json.get("provider_paused") or (job.cursor_json.get("blocked") and not force)
             or enrichment_platform(job) not in STREAMING_SERVICES + SOCIAL_SERVICES
             or job.connection.artist.organization_id != job.connection.organization_id):
         return None
@@ -425,6 +430,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     if not link:
         summary["skipped"] += 1
         return None
+    job._cron_lock = getattr(total_budget,"cron_lock",False)
     job._write_guard = write_guard(job, link)
     # Keep the public profile URL fingerprint compatible. A newly verified
     # link with the same locator must not inherit another link's detail cache.
@@ -436,17 +442,42 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         SyncRun.objects.filter(sync_job=job, lease_token=None, status="running").update(
             status="failed", finished_at=timezone.now(), error_summary="interrupted")
     started = timezone.now()
-    fingerprint = profile_fingerprint(enrichment_platform(job), link.url)
+    from provenance.leases import fence
+    remote, _ = topology()
+    layout = "remote" if platform in remote else "bundled"
+    try:
+        backend, may_fallback = select_backend(job, platform, started)
+    except CollectionError as exc:
+        # Configuration failures are isolated. Never seal or mutate the cursor
+        # under the wrong backend, even for a forced or queued attempt.
+        code = safe_error_code(exc)
+        with transaction.atomic():
+            fence(job)
+            counts = {"topology":layout,"outcome":"configuration","requests":0,"advanced":False,
+                      "incomplete":True,"endpoint_errors":{"ready":{code:1}}}
+            run = SyncRun.objects.create(sync_job=job,lease_token=lease,status="failed",started_at=started,
+                finished_at=timezone.now(),error_summary=code,counts_json=counts)
+            if queued:
+                job.next_run_at = started + timedelta(hours=1)
+                job.lease_token = job.claimed_at = job.lease_until = None
+                job.save(update_fields=["lease_token","claimed_at","lease_until","next_run_at","updated_at"])
+        summary["failed"] += 1
+        if progress:
+            progress(dict(event="job_finished",job_id=str(job.pk),run_id=str(run.pk),platform=platform,
+                          status="failed",error_code=code,category=category(code),**counts))
+        return run
+    expected_revision = scraper_backend(platform).revision
+    budget.hosted_fallback = platform in remote and backend.mode == "hosted"
+    fingerprint = profile_fingerprint(platform, link.url, backend=backend)
     checkpoint = Progress(job, fingerprint, started, force=force, queued=queued) if platform in SOCIAL_SERVICES else None
     if checkpoint:
+        checkpoint.self_hosted = backend.mode == "self_hosted"
         job._legacy_window = checkpoint.legacy_window
     reuse = retry_snapshots(job, started, force, fingerprint=fingerprint)
     day = started.replace(hour=0, minute=0, second=0, microsecond=0)
     latest_sources = {(day, collector, endpoint, external_id): (digest, pk)
         for collector, endpoint, external_id, digest, pk in same_day_snapshots(
             job, started, fingerprint=fingerprint).values_list("collector", "object_type", "external_id", "payload_hash", "pk")}
-    backend = scraper_backend(enrichment_platform(job))
-    from provenance.leases import fence
     try:
         with transaction.atomic():
             fence(job)
@@ -458,6 +489,8 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
             raise
         summary["skipped"] += 1
         return None
+    budget.job_id, budget.run_id = str(job.pk), str(run.pk)
+    budget.attempt = job.cursor_json.get("retry_count", 0) + 1
     run._metric_writer = MetricWriter()
     run._latest_sources = latest_sources
     outcome = "running"
@@ -474,6 +507,9 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
 
     def counts():
         return {"outcome":outcome, "http_retries":budget.retries,
+                "topology":layout if backend.mode=="self_hosted" or budget.hosted_fallback else backend.mode,
+                "dispatch":"queue" if queued else "cron", "service_stats":budget.service_stats,
+                "hosted_fallback":budget.hosted_fallback, "expected_revision":expected_revision,
                 "retry_count":job.cursor_json.get("retry_count", 0),
                 "processed":checkpoint.state["processed"] if checkpoint else None,
                 "advanced":bool(checkpoint and checkpoint.advanced),
@@ -496,7 +532,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
             progress_counts = counts()
             progress_counts.pop("profile_fingerprint")
             progress_counts.pop("profile_binding")
-            progress({"event": event, "job_id": str(job.pk), "run_id": str(run.pk),
+            progress({"event": event, "category":category(error), "job_id": str(job.pk), "run_id": str(run.pk),
                       "platform": enrichment_platform(job), "status": run.status,
                       "phase": "streaming" if enrichment_platform(job) in STREAMING_SERVICES else "social",
                       "endpoint": endpoint, "error_code": error, **progress_counts})
@@ -508,7 +544,34 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
                 counts_json=run.counts_json, updated_at=timezone.now()):
             raise Continuation("lease_lost")
 
+    def rows():
+        nonlocal backend, fingerprint, checkpoint, provider_limits
+        try:
+            yield from collect(platform, link.url, budget, **options)
+            return
+        except CollectionError as exc:
+            if (not may_fallback or rows_seen or budget.retry_after or not os.environ.get("OMKAR_API_KEY")
+                    or str(exc) not in UNAVAILABLE | {"provider_upstream_error"}):
+                raise
+        # The primary failed before producing any evidence. Keep its failed
+        # request and correlation in the receipt and spend the same budgets.
+        budget.hosted_fallback = True
+        backend = scraper_backend(platform, hosted=True)
+        fingerprint = profile_fingerprint(platform, link.url, backend=backend)
+        if checkpoint:
+            checkpoint = Progress(job, fingerprint, started, queued=queued)
+            checkpoint.self_hosted = False
+            options["progress"] = checkpoint
+            provider_limits = checkpoint.state.setdefault("provider_limits", {})
+        run._latest_sources = {}
+        reuse.clear()
+        save_progress()
+        emit("hosted_fallback")
+        yield from collect(platform, link.url, budget, **options)
+
     emit("job_started")
+    if budget.hosted_fallback:
+        emit("hosted_fallback")
     try:
         if checkpoint and checkpoint.invalid:
             raise CollectionError("invalid_checkpoint")
@@ -546,7 +609,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
                 seeds_processed += 1
                 save_progress()
             options["seed_finished"] = seed_finished
-        for row in collect(enrichment_platform(job), link.url, budget, **options):
+        for row in rows():
             budget.check_time()
             run._page = checkpoint if checkpoint and checkpoint.page_key == (row.endpoint, row.external_id) else None
             if run._page and checkpoint.replaying:
@@ -565,6 +628,9 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
             persist_started = time.monotonic()
             try:
                 count += persist(run, row, observed_at)
+            except DatabaseError:
+                emit("persistence_error", row.endpoint)
+                raise
             finally:
                 persist_seconds += time.monotonic() - persist_started
             if checkpoint:
@@ -604,6 +670,10 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         if endpoint in ENDPOINT_NAMES:
             errors = endpoint_errors.setdefault(endpoint, {})
             errors[error] = errors.get(error, 0) + 1
+    except DatabaseError:
+        # A database outage is global. Stop the coordinator instead of
+        # treating subsequent jobs as independent provider failures.
+        raise
     except Exception:
         incomplete = True
         error = "unexpected_collection_error"
@@ -643,7 +713,8 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     return run
 
 def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artist=None, force=False,
-            progress=None, time_limit=7200, job_time_limit=300, social_rounds=1):
+            progress=None, time_limit=7200, job_time_limit=300, social_rounds=1, retry_job=None):
+    remote, _ = topology()
     if not 1 <= social_rounds <= 6:
         raise CollectionError("invalid_social_rounds")
     if not 1 <= job_limit <= 10000:
@@ -662,7 +733,8 @@ def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artis
         if os.getenv("ARTIST_SYNC_MODE", "cron") != "cron" or SyncJob.objects.filter(lease_until__gt=now).exists():
             summary["locked"] = True
             return summary
-        from provenance.leases import recover
+        from provenance.leases import check_cron_lock, recover
+        total_budget.cron_lock = True
         with transaction.atomic():
             for expired in SyncJob.objects.select_for_update().filter(lease_until__lte=now):
                 recover(expired, now)
@@ -672,16 +744,26 @@ def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artis
             jobs = jobs.filter(Q(next_run_at__isnull=True) | Q(next_run_at__lte=now))
         if artist:
             jobs = jobs.filter(connection__artist_id=artist)
-        jobs = list(jobs)
+        if retry_job:
+            jobs = jobs.filter(pk=retry_job)
+            latest = SyncRun.objects.filter(sync_job_id=retry_job).order_by("-created_at","-pk").values_list("status",flat=True).first()
+            if force or latest != "failed":
+                summary["skipped"] = 1
+                return summary
+        jobs = [job for job in jobs if not (isinstance(job.cursor_json, dict) and job.cursor_json.get("provider_paused"))]
         streaming = streaming_service_jobs(jobs)
         social = social_media_jobs(jobs)
         ordered = streaming + social
+        if retry_job and not ordered:
+            summary["skipped"] = 1
+            return summary
         if len(ordered) > job_limit:
             summary["job_limit_reached"] = True
             if len(streaming) > job_limit:
                 summary["social_blocked"] = True
         results = {}
         def run_job(job, remaining=job_request_limit, *, resume=False):
+            check_cron_lock()
             attempt = dict(failed=0, succeeded=0, skipped=0, snapshots=0)
             run = execute_job(job, summary=attempt, total_budget=total_budget,
                 job_request_limit=remaining, job_time_limit=job_time_limit,
@@ -702,12 +784,13 @@ def run_due(*, request_limit=18000, job_request_limit=1000, job_limit=250, artis
             return not summary.get("time_limit_reached")
 
         streaming_complete = run_streaming_services(streaming[:job_limit], run_streaming)
-        if not streaming_complete or len(streaming) > job_limit or any(v != "succeeded" for v in results.values()):
+        if not streaming_complete or len(streaming) > job_limit or (not remote and any(v != "succeeded" for v in results.values())):
             summary["social_blocked"] = bool(social)
         else:
             remaining = max(0, job_limit - len(streaming))
             run_social_media(social[:remaining], run_job, rounds=social_rounds, slots=remaining,
                              request_limit=job_request_limit, total_budget=total_budget, summary=summary)
+        check_cron_lock()
         for status in results.values():
             summary[status] += 1
         summary["requests"] = total_budget.used

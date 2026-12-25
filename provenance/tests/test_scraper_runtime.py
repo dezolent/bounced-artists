@@ -181,3 +181,15 @@ class ScraperRuntimeTests(TestCase):
 
     def test_signal_exit_status_conversion(self):
         self.assertEqual(runtime.exit_code(-signal.SIGTERM), 143)
+
+    def test_remote_apple_preserves_origin_and_needs_no_local_runtime(self):
+        (self.home / "bin/python3.12").unlink()
+        self.popen.side_effect=[self.sync]
+        environment=dict(ARTIST_REMOTE_SCRAPERS="apple-music",
+            ARTIST_SCRAPER_APPLE_MUSIC_URL="http://scraper-apple-music.railway.internal:8080",
+            ARTIST_SCRAPER_APPLE_MUSIC_REVISION="b"*40)
+        self.assertEqual(runtime.run_runtime([self.source], provider_home=self.home,source_root=self.root,
+                                             environment=environment),7)
+        self.assertEqual(self.popen.call_count,1)
+        for name,value in environment.items():
+            self.assertEqual(self.popen.call_args.kwargs["env"][name],value)

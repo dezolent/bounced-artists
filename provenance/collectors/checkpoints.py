@@ -114,6 +114,7 @@ class Progress:
     def __init__(self, job, fingerprint, now, *, force=False, queued=False):
         self.job = job
         self.fingerprint = fingerprint
+        self.self_hosted = scraper_mode() == "self_hosted"
         profile = job.cursor_json.get("profile_link_id")
         self.bound = f"{job.pk}:{profile}:{job.connection_id}:{fingerprint}"
         conn = job.connection
@@ -269,7 +270,7 @@ class Progress:
             # Keep its counters and report limited coverage across later retries.
             if (endpoint == "users-reels" and page == 1 and items and
                     response.get("has_more") is True and "next_cursor" in response and
-                    next_token is None and not response.get("next") and scraper_mode() == "self_hosted"):
+                    next_token is None and not response.get("next") and self.self_hosted):
                 self.state.setdefault("provider_limits", {})[endpoint] = {
                     "returned": len(items), "reported_total": None,
                 }

@@ -35,6 +35,11 @@ The test database is managed separately. Stop unused development containers with
 
 ## Railway service settings
 
+For the [six private scraper services](scraper-services.md), keep one daily
+coordinator and follow the provider rollout separately. The following worker
+settings describe the optional queue mode. Splitting providers requires no
+new scheduler, cache, broker, web credential or database migration.
+
 Use the existing Bounced Artists project, production environment, repo root build
 context and same reviewed main revision for every service. Keep web and daily sync
 in their existing region with the existing PostgreSQL volume. Use us-west2 for
@@ -129,8 +134,8 @@ interrupted work. No broker runs on a dashboard request.
    python manage.py rebuild_dashboards
    python manage.py rebuild_dashboards --apply --resume
    python manage.py rebuild_dashboards --compare
-   python manage.py rebuild_reports --since 2026-11-01 --until 2026-12-23
-   python manage.py rebuild_reports --since 2026-11-01 --until 2026-12-23 --apply
+   python manage.py rebuild_reports --since 2026-11-01 --until 2026-12-25
+   python manage.py rebuild_reports --since 2026-11-01 --until 2026-12-25 --apply
    ```
 
    Every scope must compare equal. A mismatch or concurrent input change requires

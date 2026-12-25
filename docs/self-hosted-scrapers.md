@@ -1,5 +1,9 @@
 # Deploy the self-hosted daily scrapers
 
+For independent private services use the [Phase 3A rollout](scraper-services.md).
+The bundled configuration below remains the default and the rollback path.
+Apply the independent guide to each key listed in `ARTIST_REMOTE_SCRAPERS`.
+
 See [dashboard and queue rollout](dashboard-rollout.md), [local performance](dashboard-performance.md)
 and [private reporting](private-reporting.md) for the opt-in working tree changes.
 Earlier dated deployment evidence does not establish their production status.
@@ -22,10 +26,11 @@ isolated dependencies, working directories and fixed loopback-only ports. The
 supervisor starts them, checks their pinned revisions/import readiness, runs the
 existing bounded daily sync, then cleans up process groups and returns its status.
 Provider processes receive only their allowlisted settings, not database/Django,
-R2, Omkar or official Spotify application credentials. Upstream logs are suppressed;
-the application emits safe structured progress and error codes instead.
+R2, Omkar or official Spotify application credentials. Upstream output is suppressed. The service boundary and coordinator emit
+structured request diagnostics without raw queries or credentials.
 
-In `self_hosted` mode, the client omits the Omkar key and has no hosted fallback.
+The bundled client omits the Omkar key. For split services only, a restricted
+hosted fallback requires an explicit provider allowlist and coordinator credential.
 Each run records `scraper_backend`, a hashed `backend_identity`, and the pinned
 `scraper_revision`. Profile/storefront/backend/revision fingerprints prevent
 same-day retries from reusing another backend's evidence. `collector=omkar`
@@ -58,8 +63,8 @@ Base collection runs before enrichment. A completed seed attempt saves a checkpo
 next invocation rotates after that seed. Normal per-track failures advance the
 checkpoint after their evidence is consumed, while fatal budgets/cancellation leave
 that seed for replay. The checkpoint is profile/backend/revision scoped and prevents
-large enrichment catalogs repeatedly restarting at the first songs. This does not
-claim exhaustive daily coverage or resumable pagination for the original six providers.
+large enrichment catalogs repeatedly restarting at the first songs. Social paging resumes from Phase 2 evidence. Streaming jobs retain
+their existing same-day detail reuse and catalog rules.
 
 ## Your Railway steps
 
@@ -110,7 +115,7 @@ claim exhaustive daily coverage or resumable pagination for the original six pro
    atomic database operations may finish after deadlines. Large initial catalogs
    can need multiple runs; evaluate real timing/coverage before increasing limits.
 
-   **Do not add six URL variables manually.** The supervisor forces
+   **Bundled mode only.** The supervisor forces
    `ARTIST_SCRAPER_MODE=self_hosted` and sets all six loopback URLs and source
    revisions for its sync subprocess. No new Omkar key, Apple key, proxy or R2
    setting is mandatory for this setup. Startup success is not proof that every

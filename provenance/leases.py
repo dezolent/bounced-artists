@@ -4,8 +4,9 @@ from datetime import timedelta
 import os
 from uuid import uuid4
 
-from django.db import connection, transaction
-from django.db.models import Q
+from django.db import DatabaseError, connection, transaction
+from django.db.models import BooleanField, Q
+from django.db.models.expressions import RawSQL
 from django.utils import timezone
 
 from provenance.models import SyncJob, SyncRun
@@ -40,6 +41,22 @@ def release(pk, token):
     SyncJob.objects.filter(pk=pk, lease_token=token).update(lease_token=None, lease_until=None, claimed_at=None)
 
 
+class CoordinatorLockLost(DatabaseError):
+    pass
+
+
+CRON_LOCK = """EXISTS (SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid()
+    AND locktype='advisory' AND mode='ExclusiveLock' AND granted
+    AND classid=0 AND objid=%s AND objsubid=1)"""
+
+
+def check_cron_lock():
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT " + CRON_LOCK, [LOCK_ID])
+        if not cursor.fetchone()[0]:
+            raise CoordinatorLockLost("coordinator_lock_lost")
+
+
 def fence(job):
     guard = getattr(job, "_write_guard", None)
     if guard is None and not job.lease_token:
@@ -48,7 +65,13 @@ def fence(job):
         guard = SyncJob.objects.filter(pk=job.pk, enabled=True, lease_token=job.lease_token)
     if job.lease_token:
         guard = guard.filter(lease_until__gt=timezone.now())
+    elif getattr(job, "_cron_lock", False):
+        # Check the current connection in the same statement as the row
+        # fence. A replacement connection does not own the session lock.
+        guard = guard.filter(RawSQL(CRON_LOCK, [LOCK_ID], output_field=BooleanField()))
     if not guard.select_for_update(of=("self",)).exists():
+        if getattr(job, "_cron_lock", False):
+            check_cron_lock()
         raise Continuation("lease_lost" if job.lease_token else "job_paused")
 
 

@@ -52,6 +52,13 @@ The repeated request was for ID 49. Both three-pass scenarios finished
 all 55 YouTube videos and 55 TikTok pages. Only the posts branch remained
 open during the persistent outage. The provider's Reels total is unknown.
 
+## Moving a provider between origins
+
+Run the [private service preflight](scraper-services.md#cutover-and-rollback)
+before moving a backend. A different origin or source revision cannot consume
+an open checkpoint or insert a second set of same-day evidence. Restore the
+original backend to finish pending work. The guard also applies to forced runs.
+
 ## Resume behavior in the local checkout
 
 For YouTube, Instagram and TikTok each branch is keyed by endpoint and locator.

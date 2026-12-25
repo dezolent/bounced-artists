@@ -7,7 +7,7 @@ import re
 from urllib.parse import urlsplit
 from .http import CollectionError
 
-SCRAPER_PLATFORMS = frozenset({'spotify','apple-music','youtube','soundcloud','tiktok','instagram'})
+from deploy.scrapers.contract import PLATFORMS as SCRAPER_PLATFORMS
 
 
 @dataclass(frozen=True)
@@ -28,15 +28,16 @@ def scraper_mode():
     return mode
 
 
-def scraper_backend(platform):
+def scraper_backend(platform, *, hosted=False):
     if platform == "spotify-audio-features":
         return ScraperBackend("rapidapi", "https://spotify-extended-audio-features-api.p.rapidapi.com")
     if platform not in SCRAPER_PLATFORMS:
         raise CollectionError('unsupported_platform')
-    mode = scraper_mode()
+    mode = "hosted" if hosted else scraper_mode()
     if mode == 'hosted':
         return ScraperBackend(mode,f'https://{platform}-scraper.omkar.cloud')
-    key = 'ARTIST_SCRAPER_' + platform.replace('-','_').upper() + '_URL'
+    remote, _ = topology()
+    key = variable(platform, "URL")
     origin = os.environ.get(key,'').strip()
     if not origin:
         raise CollectionError('missing_scraper_url')
@@ -54,12 +55,15 @@ def scraper_backend(platform):
             loopback = host == 'localhost'
         if not (loopback or re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?',host)):
             raise ValueError
-        if parsed.scheme == 'http' and not (loopback or host.endswith('.railway.internal')):
+        if platform in remote:
+            if (not parsed.port or origin != f"http://scraper-{platform}.railway.internal:{parsed.port}"):
+                raise ValueError
+        elif not loopback or origin != f"http://{parsed.netloc}" or "@" in origin:
             raise ValueError
     except (ValueError,TypeError,UnicodeError):
         raise CollectionError('invalid_scraper_url') from None
     revision = os.environ.get(key.removesuffix('_URL') + '_REVISION','').strip()
-    if revision and not re.fullmatch(r'[a-fA-F0-9]{40}',revision):
+    if (revision or platform in remote) and not re.fullmatch(r'[a-fA-F0-9]{40}',revision):
         raise CollectionError('invalid_scraper_backend')
     return ScraperBackend(mode,origin.rstrip('/'),revision.lower())
 
@@ -71,3 +75,29 @@ def catalog_enrichment_enabled():
     if value.strip().lower() not in {'0','1','false','true'}:
         raise CollectionError('invalid_scraper_backend')
     return value.strip().lower() in {'1','true'}
+
+
+def topology():
+    from deploy.scrapers.contract import selection
+    env = os.environ
+    try:
+        remote = selection(env.get("ARTIST_REMOTE_SCRAPERS"))
+        fallback = selection(env.get("ARTIST_HOSTED_FALLBACK"))
+        if not fallback <= remote or (remote and scraper_mode() != "self_hosted"):
+            raise ValueError
+    except ValueError:
+        raise CollectionError("invalid_provider_selection") from None
+    return remote, fallback
+
+
+def variable(platform, name):
+    return "ARTIST_SCRAPER_" + platform.replace("-", "_").upper() + "_" + name
+
+
+def credential(platform):
+    from deploy.scrapers.contract import valid_token
+    value = os.environ.get(variable(platform, "TOKEN"), "")
+    if not valid_token(value) or any(value == os.environ.get(variable(p, "TOKEN"))
+                                     for p in SCRAPER_PLATFORMS if p != platform):
+        raise CollectionError("service_unauthorized")
+    return value
