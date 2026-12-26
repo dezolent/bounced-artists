@@ -1,5 +1,9 @@
 # Deploy the self-hosted daily scrapers
 
+The [Phase 3B runbook](queue-cutover.md) covers the optional supervised worker,
+separate broker, single scheduler, staged canary and two-sample drain. Restore
+the finite command and schedule together only after the drain succeeds.
+
 For independent private services use the [Phase 3A rollout](scraper-services.md).
 The bundled configuration below remains the default and the rollback path.
 Apply the independent guide to each key listed in `ARTIST_REMOTE_SCRAPERS`.

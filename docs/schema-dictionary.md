@@ -1013,6 +1013,20 @@ Ownership: inherits from artists.Organization via organization.
 
 Constraints: model field constraints only. Indexes: FK/PK/unique indexes.
 
+### QueueSignal (`provenance_queuesignal`)
+
+Ownership: staff governed; see architecture for access path.
+
+| Column and type |
+| --- |
+| `id UUIDField PK UNIQUE` |
+| `created_at DateTimeField` |
+| `updated_at DateTimeField` |
+| `name CharField UNIQUE` |
+| `payload JSONField` |
+
+Constraints: model field constraints only. Indexes: FK/PK/unique indexes.
+
 ### SyncJob (`provenance_syncjob`)
 
 Ownership: inherits from provenance.Connection via connection.
@@ -1022,6 +1036,8 @@ Ownership: inherits from provenance.Connection via connection.
 | `id UUIDField PK UNIQUE` |
 | `created_at DateTimeField` |
 | `updated_at DateTimeField` |
+| `offered_at DateTimeField NULL` |
+| `queue_binding CharField NULL` |
 | `lease_token UUIDField NULL` |
 | `lease_until DateTimeField NULL` |
 | `claimed_at DateTimeField NULL` |

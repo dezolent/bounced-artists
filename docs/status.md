@@ -4,6 +4,41 @@ See [dashboard and queue rollout](dashboard-rollout.md), [local performance](das
 and [private reporting](private-reporting.md) for the opt-in working tree changes.
 Earlier dated deployment evidence does not establish their production status.
 
+## Phase 3B local verification against `297b6b8`
+
+The [queue rollout and rollback instructions](queue-cutover.md) cover the
+additive provenance 0007 migration, dedicated private Redis image, per-service
+variables, ownership checks, canary and incident response. Daily cron stays the
+default. This evidence comes from local synthetic runs only. It provides no
+live job IDs, readiness result or authorization to switch production.
+
+Final verification passed `make verify` (777 tests in 226.185 s, Django checks,
+no migration drift and 86 documented models), `git diff --check`, the dedicated
+real Redis test, `sh scripts/smoke_images.sh`, the six-provider offline replay
+and both full queue rehearsals. Both used the password-protected broker image.
+The preflight exercise used a separate recovery database and a signed operator
+action. It rejected the initial block, the pending reviewed recovery and the
+same-day origin conflict before accepting the simulated next UTC window.
+
+| Isolated test | Result |
+|---|---|
+| Finite cron control for each topology | Three customer workspaces with synthetic links and a shared recording, 18 jobs, one paused, 17 successes, 104 requests |
+| Instagram-only remote, five bundled | 17 logical successes in 19 attempts, 143.14 s from canary to healthy, 7.13 jobs/min, 5.129 s maximum queue wait, 112.577 s maximum dispatch lag, oldest sampled runnable work 112 s |
+| All six remote | 17 logical successes in 19 attempts, 144.30 s from canary to healthy, 7.07 jobs/min, 4.386 s maximum queue wait, 110.744 s maximum dispatch lag, oldest sampled runnable work 110 s |
+| Failure isolation | All 14 eligible jobs on the other five providers completed with Instagram stopped. Saved dashboards remained readable during Redis downtime. |
+| Recovery | Worker kill to healthy including the outage and waiting for fresh scheduled maintenance was 113.44 s mixed and 115.01 s all remote. Zero HTTP retry loops in either workload. One bounded partial attempt and one interruption explain the extra receipts. |
+| Parity | 87 logical evidence records, 34 metric observations with revisions, backend coverage for all 17 jobs and four published dashboard scopes matched the respective control. |
+
+The test accelerates Redis visibility and the abandoned lease deadline and
+issues extra duplicate ticks. It includes a slow reporting task, deliberate
+service stops, restarts and a wait for actual periodic dispatch and refresh.
+Both rollbacks made zero provider requests and preserved all four logical
+hashes. The mixed worker also surfaced an unexpected bundled child exit,
+restarted and passed the drain check again. Live throughput and recovery
+time remain unmeasured. The production contract retains 30 s dispatch, 175 s
+message expiry, 180/510 s leases, 420/480 s collection limits and 900 s
+visibility. Successful daily work defaults to 09:00 UTC.
+
 ## Phase 3A local verification against `3634b79`
 
 The [private scraper rollout guide](scraper-services.md) includes the

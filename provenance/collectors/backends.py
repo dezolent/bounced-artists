@@ -24,9 +24,13 @@ class ScraperBackend:
 
 
 def bundled_instagram():
-    """Only the reviewed loopback target can finish a bundled Instagram job."""
+    return bundled_provider("instagram")
+
+
+def bundled_provider(platform):
+    """Match the pinned manifest used by the collection supervisor."""
     manifest = Path(__file__).resolve().parents[2] / "deploy/scrapers/sources.json"
-    source = next(row for row in json.loads(manifest.read_text()) if row["platform"] == "instagram")
+    source = next(row for row in json.loads(manifest.read_text()) if row["platform"].replace("_", "-") == platform)
     return ScraperBackend("self_hosted", f"http://127.0.0.1:{source['port']}", source["revision"])
 
 

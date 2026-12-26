@@ -193,3 +193,11 @@ class ScraperRuntimeTests(TestCase):
         self.assertEqual(self.popen.call_count,1)
         for name,value in environment.items():
             self.assertEqual(self.popen.call_args.kwargs["env"][name],value)
+
+    def test_mixed_worker_exposes_degraded_bundled_child_for_restart(self):
+        self.provider.poll.side_effect = [None, 3]
+        self.sync.poll.return_value = None
+        with self.assertRaisesRegex(runtime.RuntimeFailure, "during collection"):
+            runtime.run_runtime([self.source], provider_home=self.home,source_root=self.root,
+                                worker=True,environment={"ARTIST_REMOTE_SCRAPERS":"instagram"})
+        self.sync.terminate.assert_called_once()

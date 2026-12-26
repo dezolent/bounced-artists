@@ -1,5 +1,10 @@
 # Daily artist platform collection
 
+Use [Phase 3B](queue-cutover.md) for a scheduler change. Only one Beat
+owns the queue schedule. New collection runs at 09:00 UTC by default. A legacy
+midnight success marker follows the job's daily hour and minute. An explicit
+retry, overdue continuation or operator request retains its due time.
+
 See [dashboard and queue rollout](dashboard-rollout.md), [local performance](dashboard-performance.md)
 and [private reporting](private-reporting.md) for the opt-in working tree changes.
 Earlier dated deployment evidence does not establish their production status.
@@ -88,9 +93,7 @@ A missing optional detail can produce a partial run. The first endpoint cause
 is retained and authentication or throttling takes precedence. A missing cursor,
 repeated token or repeated page stops the branch. Provider caps are separate from
 endpoint failures. Job and invocation deadlines retain already committed rows.
-After investigating an invalid checkpoint, missing evidence or expired cursor,
-use the staff Operations retry action for bounded rediscovery. It clears
-unusable state on that job only. Valid pending state survives routine retries.
+Investigate invalid checkpoints, missing evidence or expired cursors on the original backend. Staff retry preserves sealed state. Only invalid unsealed legacy state can be discarded by that targeted action.
 Fix a schema error or an access denial before retrying. Never copy a provider
 URL or a cursor from another job. Pausing a job or replacing its claim stops
 the old worker from publishing further progress.

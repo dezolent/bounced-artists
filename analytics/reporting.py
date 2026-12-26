@@ -5,7 +5,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404
@@ -26,44 +26,53 @@ def rebuild_days(artist, start, end):
     observations = platform_inputs([artist])[0]
     while start <= end:
         finish = min(end, start+timedelta(days=6))
-        rows = observations.filter(observed_at__date__range=(start-timedelta(days=2),finish+timedelta(days=1)))
-        values = rows.order_by("series_id","period_start","-revision","-observed_at","-id").distinct(
-            "series_id","period_start").values(*FIELDS)
-        chosen = {}
-        for row in values.iterator():
-            day = row["observed_at"].astimezone(zone).date()
-            code = _measurement(row)
-            if not code or not start-timedelta(days=1) <= day <= finish:
-                continue
-            key = (day,row["series__platform_object_id"],code)
-            if key not in chosen or _rank(row)>_rank(chosen[key]):
-                chosen[key] = row
-        generated = []
-        for (day,obj,metric),row in chosen.items():
-            if day < start:
-                continue
-            prior = chosen.get((day-timedelta(days=1),obj,metric))
-            delta, reset = None, False
-            if (prior and row["series__metric_definition__aggregation_rule"]=="cumulative"
-                    and prior["series__metric_definition__aggregation_rule"]=="cumulative"
-                    and prior["value"] is not None and row["value"] is not None):
-                reset = row["value"] < prior["value"]
-                if not reset:
-                    delta = row["value"]-prior["value"]
-            generated.append(DailySummary(artist=artist,day=day,platform_object_id=obj,metric=metric,
-                observation_id=row["id"],delta=delta,reset=reset))
         with transaction.atomic():
-            DailySummary.objects.filter(artist=artist,day__range=(start,finish)).update(current=False)
-            DailySummary.objects.bulk_create(generated, batch_size=500, update_conflicts=True,
-                unique_fields=["artist","day","platform_object","metric"],
-                update_fields=["observation","delta","reset","current","updated_at"])
-            ambiguous = scoped_for_review(artist, {r.platform_object_id for r in generated})
-            if ambiguous:
-                for source in MetricObservation.objects.filter(pk__in=[r.observation_id for r in generated
-                        if r.platform_object_id in ambiguous]).order_by("series__platform_object_id","-observed_at").distinct(
-                            "series__platform_object_id").values_list("source_record_id",flat=True):
-                    ReviewItem.objects.get_or_create(source_record_id=source,issue_type="ambiguous_recording_identity")
+            # Serialize a given artist's inputs and publication, including CLI backfills.
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(1837012033, hashtext(%s))", [str(artist.pk)])
+            _build_window(artist, zone, observations, start, finish)
         start = finish+timedelta(days=1)
+
+
+def _build_window(artist, zone, observations, start, finish):
+    rows = observations.filter(observed_at__date__range=(start-timedelta(days=2),finish+timedelta(days=1)))
+    values = rows.order_by("series_id","period_start","-revision","-observed_at","-id").distinct(
+        "series_id","period_start").values(*FIELDS)
+    chosen = {}
+    for row in values.iterator():
+        day = row["observed_at"].astimezone(zone).date()
+        code = _measurement(row)
+        if not code or not start-timedelta(days=1) <= day <= finish:
+            continue
+        key = (day,row["series__platform_object_id"],code)
+        if key not in chosen or _rank(row)>_rank(chosen[key]):
+            chosen[key] = row
+    generated = []
+    for (day,obj,metric),row in chosen.items():
+        if day < start:
+            continue
+        prior = chosen.get((day-timedelta(days=1),obj,metric))
+        delta, reset = None, False
+        if (prior and row["series__metric_definition__aggregation_rule"]=="cumulative"
+                and prior["series__metric_definition__aggregation_rule"]=="cumulative"
+                and prior["value"] is not None and row["value"] is not None):
+            reset = row["value"] < prior["value"]
+            if not reset:
+                delta = row["value"]-prior["value"]
+        generated.append(DailySummary(artist=artist,day=day,platform_object_id=obj,metric=metric,
+            observation_id=row["id"],delta=delta,reset=reset))
+    with transaction.atomic():
+        DailySummary.objects.filter(artist=artist,day__range=(start,finish)).update(current=False)
+        DailySummary.objects.bulk_create(generated, batch_size=500, update_conflicts=True,
+            unique_fields=["artist","day","platform_object","metric"],
+            update_fields=["observation","delta","reset","current","updated_at"])
+        ambiguous = scoped_for_review(artist, {r.platform_object_id for r in generated})
+        if ambiguous:
+            for source in MetricObservation.objects.filter(pk__in=[r.observation_id for r in generated
+                    if r.platform_object_id in ambiguous]).order_by("series__platform_object_id","-observed_at").distinct(
+                        "series__platform_object_id").values_list("source_record_id",flat=True):
+                ReviewItem.objects.get_or_create(source_record_id=source,issue_type="ambiguous_recording_identity")
+
 
 
 def matches(user, artist):

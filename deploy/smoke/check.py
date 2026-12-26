@@ -13,7 +13,9 @@ assert settings.DATABASES["default"]["NAME"] == "bounced_smoke"
 job = SyncJob.objects.filter(connection__service__slug="youtube").first()
 assert job
 if sys.argv[1] == "setup":
+    from django.utils import timezone
     SyncJob.objects.exclude(pk=job.pk).update(enabled=False)
+    SyncJob.objects.filter(pk=job.pk).update(next_run_at=timezone.now())
 elif sys.argv[1] == "check":
     dispatch.delay()
     for _ in range(60):
@@ -21,7 +23,9 @@ elif sys.argv[1] == "check":
             break
         time.sleep(1)
     assert MetricObservation.objects.filter(series__platform_object__external_id="offline", value=10).exists()
-    call_command("queue_health")
+    from provenance.queue_monitor import sample
+    reading = sample()
+    assert reading["coverage"] and reading["durable"], reading
     # Ensure the subsequent cron pass actually rebuilds the dashboards.
     DashboardSnapshot.objects.update(dirty=True)
     SyncJob.objects.filter(pk=job.pk).update(next_run_at=None)

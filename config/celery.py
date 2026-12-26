@@ -16,7 +16,12 @@ def broker_url():
     def host(raw):
         parsed = urlsplit(raw)
         return parsed.hostname, parsed.port or 6379
-    if not url or urlsplit(url).scheme not in {"redis", "rediss"} or (cache and host(cache) == host(url)):
+    try:
+        valid = (url and urlsplit(url).scheme in {"redis", "rediss"} and host(url)[0]
+                 and not (cache and host(cache) == host(url)))
+    except ValueError:
+        valid = False
+    if not valid:
         raise RuntimeError("A dedicated Redis broker is required")
     return url
 
@@ -31,6 +36,9 @@ app.conf.update(
     broker_transport_options={"visibility_timeout":900, "socket_connect_timeout":2,
                               "socket_timeout":5, "max_retries":1},
     broker_connection_retry_on_startup=True, task_publish_retry=False,
+    beat_scheduler="provenance.scheduler:SingletonScheduler", timezone="UTC",
+    worker_cancel_long_running_tasks_on_connection_loss=True, broker_connection_timeout=3,
+    worker_redirect_stdouts=False,
     task_routes={"provenance.tasks.dispatch":{"queue":"analytics"},
                  "provenance.tasks.refresh":{"queue":"analytics"},
                  "provenance.tasks.marketing":{"queue":"marketing"},
@@ -41,3 +49,27 @@ app.conf.update(
         "dispatch":{"task":"provenance.tasks.dispatch", "schedule":30, "options":{"expires":30}},
         "refresh":{"task":"provenance.tasks.refresh", "schedule":60, "options":{"expires":60}},
     })
+
+
+# Celery's default diagnostics may include the Redis address, task repr or exception text.
+from celery.signals import setup_logging
+
+
+@setup_logging.connect
+def worker_logging(**kwargs):
+    import json
+    import logging
+
+    class SafeEvent(logging.Formatter):
+        def format(self, record):
+            return json.dumps(dict(event="queue_runtime", level=record.levelname,
+                                   component=record.name.split(".")[0],
+                                   failure=record.exc_info[0].__name__ if record.exc_info and record.exc_info[0] else None))
+
+    handler = logging.StreamHandler()
+    handler.setFormatter(SafeEvent())
+    for name in ("celery","kombu","amqp","redis","multiprocessing"):
+        logger = logging.getLogger(name)
+        logger.handlers = [handler]
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False

@@ -1,0 +1,25 @@
+<section class="panel catalog-section">
+  <div class="section-heading"><h2>Queue processing</h2>
+    <form method="post" action="{% url 'portal:queue-control' %}">{% csrf_token %}
+      <input type="hidden" name="version" value="{{ queue_version }}">
+      {% if signals.control.paused %}<button class="button button-secondary" name="action" value="resume">Resume dispatch</button>
+      {% else %}<button class="button button-secondary" name="action" value="pause">Pause dispatch</button>{% endif %}
+    </form>
+  </div>
+  <p>Scheduler {{ signals.scheduler.at|date:"H:i:s"|default:"unknown" }} · Dispatcher
+  {% if signals.control.paused or signals.dispatcher.paused %}paused{% elif signals.dispatcher.success %}last succeeded {{ signals.dispatcher.at|date:"H:i:s" }}{% elif signals.dispatcher %}failed{% else %}unknown{% endif %}
+  · Dashboard refresh {% if signals.refresh.success %}{{ signals.refresh.at|date:"H:i:s" }}{% elif signals.refresh %}incomplete{% else %}unknown{% endif %}</p>
+  <p>{{ claims.pending }} pending · {{ claims.running }} running · {{ claims.expired }} expired claims</p>
+  {% if signals.transport %}
+    <p>{{ signals.transport.runnable }} runnable · Oldest wait {{ signals.transport.oldest_due_seconds }}s · {{ signals.transport.throttled }} throttled · {{ signals.transport.blocked }} blocked · {{ signals.transport.paused_jobs }} paused</p>
+    <p>{{ signals.transport.stale }} without a recent success · {{ signals.transport.dirty_scopes }} dashboards awaiting refresh · {{ signals.transport.requests_today }} requests today (UTC){% if signals.transport.truncated %} · Incomplete inventory{% endif %}</p>
+  {% endif %}
+  {% if signals.transport.broker %}
+    <p>Broker reachable · {% if signals.transport.coverage %}All six queues covered{% else %}Check worker coverage{% endif %} · {{ signals.transport.unacked }} unacknowledged</p>
+    {% if not signals.transport.durable %}<p>Check broker persistence and eviction settings before dispatching.</p>{% endif %}
+    <p>Queue depth {% for name, depth in signals.transport.depths.items %} · {{ name }} {{ depth }}{% endfor %}</p>
+  {% else %}
+    <p>Broker {% if signals.transport %}unreachable{% else %}unknown{% endif %}. In queue mode check Redis, Beat and both workers before resuming. Cron mode has no queue heartbeat.</p>
+  {% endif %}
+  <p class="muted">Pausing stops new claims. Existing claims may finish. Service settings can also pause dispatch. Use the drain check before returning to cron.</p>
+</section>

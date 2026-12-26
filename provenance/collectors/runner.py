@@ -371,13 +371,13 @@ def retry_snapshots(job, now, force, *, fingerprint=None):
     return cache
 
 
-def eligible_job(pk, *, force=False):
+def eligible_job(pk, *, force=False, inventory=False):
     from portal.querysets import active_rows
     from provenance.models import Connection
     jobs = active_rows(SyncJob.objects.filter(pk=pk, enabled=True, job_type=JOB_TYPE,
         connection__in=active_rows(Connection.objects.all()),
         connection__artist__in=active_rows(collection_artists()), connection__status="active"))
-    if not force:
+    if not force and not inventory:
         jobs = jobs.filter(Q(next_run_at__isnull=True) | Q(next_run_at__lte=timezone.now()))
     job = jobs.select_related("connection__artist", "connection__service", "connection__organization").first()
     if (not job or not isinstance(job.cursor_json, dict) or job.cursor_json.get("provider_paused") or (job.cursor_json.get("blocked") and not force)
@@ -393,11 +393,22 @@ def write_guard(job, link):
     key = "seed_profile_link_id" if "seed_profile_link_id" in job.cursor_json else "profile_link_id"
     profile = eligible_profiles().filter(pk=link.pk, artist_id=conn.artist_id,
         platform_id=link.platform_id, url=link.url, artist__organization_id=conn.organization_id)
-    return SyncJob.objects.filter(Exists(profile), pk=job.pk, enabled=True, job_type=JOB_TYPE,
+    from portal.querysets import active_rows
+    from provenance.models import Connection
+    guard = active_rows(SyncJob.objects.filter(Exists(profile), pk=job.pk, enabled=True, job_type=JOB_TYPE,
+        connection__in=active_rows(Connection.objects.all()), connection__artist__in=active_rows(collection_artists()),
         updated_at=job.updated_at, lease_token=job.lease_token, connection_id=conn.pk,
         connection__organization_id=conn.organization_id, connection__artist_id=conn.artist_id,
         connection__service_id=conn.service_id, connection__status="active",
-        **{"cursor_json__"+key:str(link.pk)})
+        connection__service__slug=conn.service.slug, **{"cursor_json__"+key:str(link.pk)}))
+    if job.lease_token:
+        # QuerySet.update and provider-wide controls may bypass auto_now.
+        for flag in ("blocked","provider_paused","resume_bundled_instagram","enrichment"):
+            if flag in job.cursor_json:
+                guard = guard.filter(**{"cursor_json__"+flag:job.cursor_json[flag]})
+            else:
+                guard = guard.exclude(cursor_json__has_key=flag)
+    return guard
 
 
 def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_limit=300,
@@ -438,6 +449,10 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         link = None
     if not link:
         return skip("invalid_profile")
+    if queued:
+        from provenance.leases import binding
+        if job.queue_binding != binding(job, link, timezone.now()):
+            raise Continuation("lease_lost")
     job._cron_lock = getattr(total_budget,"cron_lock",False)
     job._write_guard = write_guard(job, link)
     # Keep the public profile URL fingerprint compatible. A newly verified
@@ -451,6 +466,14 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
             status="failed", finished_at=timezone.now(), error_summary="interrupted")
     started = timezone.now()
     from provenance.leases import fence
+    budget.task_id = getattr(total_budget, "task_id", None)
+    telemetry = {}
+    if queued:
+        from .policy import due_at
+        from provenance.leases import route
+        telemetry = {"task_id":budget.task_id, "queue":route(job), "dispatch":"queue",
+            "queue_wait_seconds":round(max(0, (started-job.offered_at).total_seconds()), 3),
+            "dispatch_lag_seconds":round(max(0, (job.offered_at-due_at(job, started)).total_seconds()), 3)}
     remote, _ = topology()
     layout = "remote" if platform in remote else "bundled"
     resume = "resume_bundled_instagram" in job.cursor_json
@@ -473,19 +496,21 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         code = safe_error_code(exc)
         with transaction.atomic():
             fence(job)
-            counts = {"topology":layout,"outcome":"configuration","requests":0,"advanced":False,
+            counts = {**telemetry, "topology":layout,"outcome":"configuration","requests":0,"advanced":False,
                       "incomplete":True,"endpoint_errors":{"ready":{code:1}}}
             run = SyncRun.objects.create(sync_job=job,lease_token=lease,status="failed",started_at=started,
                 finished_at=timezone.now(),error_summary=code,counts_json=counts)
             if queued:
                 job.next_run_at = started + timedelta(hours=1)
-                job.lease_token = job.claimed_at = job.lease_until = None
-                job.save(update_fields=["lease_token","claimed_at","lease_until","next_run_at","updated_at"])
+                job.queue_binding = job.lease_token = job.claimed_at = job.lease_until = None
+                job.save(update_fields=["queue_binding","lease_token","claimed_at","lease_until","next_run_at","updated_at"])
         summary["failed"] += 1
         if progress:
             progress(dict(event="job_finished",job_id=str(job.pk),run_id=str(run.pk),platform=platform,
                           status="failed",error_code=code,category=category(code),**counts))
         return run
+    if queued:
+        job._backend_identity = backend.identity
     expected_revision = scraper_backend(platform).revision
     budget.hosted_fallback = platform in remote and backend.mode == "hosted"
     fingerprint = profile_fingerprint(platform, link.url, backend=backend)
@@ -502,7 +527,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         with transaction.atomic():
             fence(job)
             run = SyncRun.objects.create(sync_job=job, lease_token=lease, status="running", started_at=started,
-                counts_json={"profile_fingerprint": fingerprint, "profile_binding":getattr(job,"_profile_binding",None),
+                counts_json={**telemetry, "profile_fingerprint": fingerprint, "profile_binding":getattr(job,"_profile_binding",None),
                              "scraper_backend":backend.mode, "backend_identity":backend.identity, "scraper_revision":backend.revision})
     except Continuation:
         if queued:
@@ -525,7 +550,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     checkpoint_at = time.monotonic()
 
     def counts():
-        return {"outcome":outcome, "http_retries":budget.retries,
+        return {**telemetry, "outcome":outcome, "http_retries":budget.retries,
                 "bundled_resume":resume,
                 "topology":layout if backend.mode=="self_hosted" or budget.hosted_fallback else backend.mode,
                 "dispatch":"queue" if queued else "cron", "service_stats":budget.service_stats,
@@ -557,7 +582,9 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
                       "phase": "streaming" if enrichment_platform(job) in STREAMING_SERVICES else "social",
                       "endpoint": endpoint, "error_code": error, **progress_counts})
 
+    @transaction.atomic
     def save_progress():
+        fence(job)
         # A recovered lease can close this receipt while a request is in flight.
         run.counts_json = counts()
         if not SyncRun.objects.filter(pk=run.pk, status="running", lease_token=lease).update(
@@ -726,18 +753,18 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
             run.counts_json = counts()
             run.save(update_fields=["status", "finished_at", "counts_json", "error_summary", "updated_at"])
             if queued:
-                job.lease_token = job.claimed_at = job.lease_until = None
+                job.queue_binding = job.lease_token = job.claimed_at = job.lease_until = None
             job.save(update_fields=["cursor_json", "next_run_at", "updated_at"]+
-                     (["lease_token","claimed_at","lease_until"] if queued else []))
+                     (["queue_binding","lease_token","claimed_at","lease_until"] if queued else []))
     except Continuation as exc:
+        if queued:
+            raise
         error, outcome = safe_error_code(exc), "interrupted"
         incomplete = True
         run.status, run.error_summary = "failed", error
         run.counts_json = counts()
         SyncRun.objects.filter(pk=run.pk, status="running", lease_token=lease).update(
             status="failed", error_summary=error, counts_json=run.counts_json, finished_at=run.finished_at)
-        if queued:
-            raise
     emit("job_finished")
     summary["failed" if error else "succeeded"] += 1
     summary["snapshots"] += count

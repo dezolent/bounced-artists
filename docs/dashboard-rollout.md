@@ -33,6 +33,11 @@ local development database, apply reviewed migrations with
 The test database is managed separately. Stop unused development containers with
 `docker compose --env-file /dev/null --profile queues stop broker dashboard-cache`.
 
+For the full [cutover and rollback rehearsal](queue-cutover.md#local-proof),
+build the private provider and broker images too. Use an empty broker DB 14
+for the separate test above. To use another disposable local Redis port set
+`SMOKE_BROKER_PORT` and the matching port in `CELERY_BROKER_URL`.
+
 ## Railway service settings
 
 For the [six private scraper services](scraper-services.md), keep one daily
@@ -44,7 +49,7 @@ Use the existing Bounced Artists project, production environment, repo root buil
 context and same reviewed main revision for every service. Keep web and daily sync
 in their existing region with the existing PostgreSQL volume. Use us-west2 for
 new workers if PostgreSQL is still there. Only web receives public traffic.
-The additional services below are proposed names. Create them only at an
+Use the [Phase 3B matrix](queue-cutover.md#service-settings) for the broker and current deployment gates. The additional services below are proposed names. Create them only at an
 authorized cutover. Never use a web start command for the supervisor.
 
 | Service | Dockerfile | Start command | Replicas / initial limits |
@@ -61,8 +66,7 @@ or HTTP healthcheck on cron, workers, Beat, PostgreSQL or Redis. Allow at least
 loopback, sends TERM to Celery, waits up to 60 seconds then cleans process groups.
 A failed provider health probe three times or an unexpected child exit fails
 the process for Railway restart. A social source already unavailable at startup
-is reported and skipped until the next restart. A streaming startup failure
-still fails the supervisor. Use `python scripts/self_hosted_sync.py --health-check-only`
+is reported and skipped until the next restart. An unavailable streaming child blocks a fully bundled startup. In mixed mode a missing child marks the worker degraded, which fails the staged check. Use `python scripts/self_hosted_sync.py --health-check-only`
 on a separate idle scraper container only. It binds the provider ports.
 
 Use the existing production settings for DJANGO_SETTINGS_MODULE, DATABASE_URL,
@@ -148,39 +152,12 @@ interrupted work. No broker runs on a dashboard request.
    finite cron image and schedule at this stage. It refreshes even after partial
    collections, then exits nonzero for incomplete runs. Missing rows queue one
    durable refresh and show preparing until the next finite run or refresh tick.
-4. For optional queue cutover remove the daily cron schedule, stop its service
-   and confirm the last process exited. Check Operations for running claims.
-   Keep the old service configuration for rollback. Ensure the broker is private,
-   durable and healthy. Set queue mode on the three queue services with dispatch
-   paused on analytics. Deploy collection and analytics first, then one Beat.
-   Use `python manage.py queue_health` in the analytics shell. Require two workers
-   and consumers for streaming, social, enrichment on collection and analytics,
-   marketing, reporting on analytics. Confirm Beat is running once. Watch the
-   dispatch tick every 30 seconds, snapshot sweep every minute, hourly recent
-   reporting and optional marketing check every 15 minutes. Beat uses static
-   schedules. SyncJob owns enablement, due time, cursors and leases.
-5. Pick one **already authorized due** profile job from Operations. Set
-   ARTIST_CANARY_JOB on analytics to its UUID, ARTIST_SYNC_JOB_LIMIT to 1,
-   ARTIST_SYNC_BATCH_PAGES to 1 and ARTIST_SYNC_BATCH_ITEMS to 10 on collection.
-   Keep marketing disabled. Stop Beat and wait for any already published dispatch
-   ticks to finish. Keep the analytics service paused. Issue one dispatch from
-   its Railway shell with the canary variables in scope, overriding the pause
-   for this single process only.
-
-   ```sh
-   ARTIST_DISPATCH_PAUSED=0 python manage.py shell -c 'from provenance.tasks import dispatch; print(dispatch.run())'
-   python manage.py queue_health
-   ```
-
-   Expect one dispatch. Wait until the claim completes and run
-   `python manage.py rebuild_dashboards --apply --resume`. Inspect the receipt,
-   request count, continuation, persisted observations, snapshot refresh,
-   queues and elapsed versus persistence time. An incomplete
-   canary stays failed. Check no unrelated job ran. Clear the canary and restore
-   the intended limits only after review, restart exactly one Beat, then unpause. Check pause/resume,
-   stale alerts, lease expiry, retries and memory before increasing concurrency.
-   In queue mode provider failures are isolated. The legacy mode still runs
-   streaming before social and keeps its strict final JSON summary and exit code.
+4. For a queue cutover follow the [Phase 3B gates and service variables](queue-cutover.md).
+   Finish original-backend recovery and stop the finite scheduler first. Use
+   `queue_health --preflight`, then `--staged` with analytics paused and Beat
+   stopped. Run the single-job canary before the first scheduler deployment.
+   The supervisor and analytics must agree on the topology and capacity.
+   Marketing stays disabled. Cron remains strict and streaming-first.
 
 ## Dashboard recovery
 
@@ -212,19 +189,9 @@ For a dashboard issue switch web DASHBOARD_SNAPSHOTS to 0 and redeploy web only.
 For a cache issue unset DASHBOARD_CACHE_URL. Keep every PostgreSQL table and
 trigger. For a report issue pause the affected job and disable report ingestion.
 
-For a queue rollback set ARTIST_DISPATCH_PAUSED to 1 on analytics, let the
-dispatcher reload, stop Beat and wait for pending ticks to drain. Keep consumers
-running. Inspect `python manage.py queue_health`, then
-`celery -A config.celery:app inspect active`,
-`celery -A config.celery:app inspect reserved` and
-`celery -A config.celery:app inspect scheduled` privately. Confirm empty queues,
-no active/reserved tasks, and no unexpired claims. After a crash allow 510 seconds
-for an executing lease or 180 seconds for an undelivered intent to expire.
-Do not purge messages or manually mark receipts successful. Stop collection
-and analytics gracefully. Only then restore the finite supervisor, cron mode and
-the original daily schedule on one replica. Recheck the next receipt and /ready/.
-Expired claims are fenced and recovered on the next eligible pass. Keep the
-compatible migrated code for cron when possible. A web code rollback never
-requires reversing migrations, dropping derived tables, fake migrations, or
-restoring over production. If a restore is necessary, use a separate destination
-and reconcile edits first.
+For a queue rollback follow [pause, two-sample drain and restore](queue-cutover.md#rollback-and-incidents).
+Never print Celery task arguments. Keep both consumers and Redis running until
+`python manage.py queue_health --drain --json` passes. An unavailable worker
+or broker is an unknown state. Keep the scheduler off until ownership is known.
+Retain the migrated schema and all evidence across rollback. For database
+recovery, restore to a separate destination and reconcile edits first.

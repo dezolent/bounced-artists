@@ -18,7 +18,8 @@ from provenance.collectors.catalog_services import enrichment_platform
 from provenance.collectors.checkpoints import CHECKPOINT_ERRORS
 from provenance.collectors.cutover import can_resume_instagram, requires_instagram_review
 from provenance.collectors.runner import JOB_TYPE, job_profile
-from provenance.models import AuditEvent, CollectionBudget, SyncJob, SyncRun
+from provenance.models import AuditEvent, CollectionBudget, QueueSignal, SyncJob, SyncRun
+from provenance.queue_monitor import read_signals
 from .operations import operator_required
 from .views import context
 
@@ -45,7 +46,42 @@ def index(request):
     if selected in SCRAPER_PLATFORMS:
         rows = [row for row in rows if row["provider"] == selected]
     page = Paginator(rows,25).get_page(request.GET.get("page"))
-    return render(request,"portal/collection.html",context(request,page_obj=page,services=services))
+    signals = read_signals()
+    gate = signals["control"] or {}
+    version = signing.dumps([str(request.user.pk),str(gate.get("at"))],salt=SALT+".dispatch")
+    return render(request,"portal/collection.html",context(request,page_obj=page,services=services,
+        signals=signals, queue_version=version, claims={key:sum(row["claim"]==key for row in rows)
+        for key in ("pending","running","expired")}))
+
+
+@operator_required
+@require_POST
+@transaction.atomic
+def queue_control(request):
+    from django.db import connection
+    from provenance.leases import SLOT_LOCK
+    action = request.POST.get("action")
+    try:
+        token = signing.loads(request.POST.get("version",""),salt=SALT+".dispatch",max_age=1800)
+    except signing.BadSignature:
+        return HttpResponseBadRequest()
+    if action not in ("pause","resume"):
+        return HttpResponseBadRequest()
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [SLOT_LOCK])
+    gate = QueueSignal.objects.select_for_update().filter(name="control").first()
+    if token != [str(request.user.pk),str(gate.updated_at if gate else None)]:
+        return HttpResponse(status=409)
+    if bool(gate and gate.payload.get("paused")) == (action=="pause"):
+        return HttpResponse(status=409)
+    artist = collection_artists().first()
+    if not artist:
+        return HttpResponse(status=409)
+    QueueSignal.objects.update_or_create(name="control", defaults={"payload":{"paused":action=="pause"}})
+    AuditEvent.objects.create(organization=artist.organization,user=request.user,
+        action="collection.dispatch_"+action,target_label="collection dispatch",change_json={"paused":action=="pause"})
+    messages.success(request,"Dispatch control saved. Existing claims can finish. Service-level pauses still apply.")
+    return redirect("portal:collection-operations")
 
 
 @operator_required
@@ -95,6 +131,9 @@ def action(request, job_id):
         elif requires_instagram_review(job, run):
             return HttpResponse("Review the original Instagram checkpoint before retrying.", status=409)
         elif run.error_summary in CHECKPOINT_ERRORS:
+            pending = job.cursor_json.get("continuation")
+            if isinstance(pending, dict) and "checksum" in pending:
+                return HttpResponse("A sealed checkpoint requires investigation on the original backend.", status=409)
             job.cursor_json.pop("continuation",None)
         job.cursor_json.pop("blocked",None)
         job.cursor_json.pop("retry_count",None)

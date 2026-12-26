@@ -4,6 +4,7 @@
 <a class="back-link" href="{% url 'portal:operations' %}">Back to Operations</a>
 <div class="page-heading"><div><span class="eyebrow">STAFF / OPERATIONS</span><h1>Collection health</h1>
 <p>All times UTC. Stale means no successful run in 48 hours. Backfill rebuilds daily reports from saved evidence.</p></div></div>
+{% include "portal/includes/queue_health.html" %}
 {% include "portal/includes/scraper_health.html" %}
 {% for row in page_obj %}
 <section class="panel catalog-section">
@@ -12,6 +13,7 @@
  · {% if row.provider_paused %}Provider paused{% elif row.paused %}Paused{% elif row.blocked %}Review required before retry{% elif row.active %}Claimed{% elif row.cooldown %}Provider cooldown until {{ row.cooldown|date:'M j H:i' }} UTC{% else %}Next eligible {{ row.next_run|date:'M j H:i'|default:"now" }}{% endif %}</p>
 <p>Coverage {% if row.through %}through {{ row.through }}{% elif row.coverage %}{{ row.coverage|join:", " }}{% else %}unknown{% endif %} · {{ row.items|default_if_none:"—" }} items processed · {{ row.attempts|default_if_none:"—" }} requests · {{ row.http_retries|default_if_none:"—" }} HTTP retries · {{ row.retry_count }} stalled attempts</p>
 {% if row.pending != None %}<p>{{ row.pending }} pending items · {{ row.branches }} unfinished lists{% if row.music %} · {{ row.music }} pending sounds{% endif %}</p>{% endif %}
+<p>Queue {{ row.queue }} · Claim {{ row.claim|default:"none" }} · Dispatch lag {{ row.dispatch_lag|default_if_none:"—" }} s · Queue wait {{ row.queue_wait|default_if_none:"—" }} s{% if row.task_id %} · Task {{ row.task_id }}{% endif %}</p>
 <p>Elapsed {{ row.elapsed|default_if_none:"—" }} s · Fetch {{ row.fetch|default_if_none:"—" }} s · Retry waits {{ row.wait|default_if_none:"—" }} s · Persistence {{ row.persistence|default_if_none:"—" }} s</p>
 {% if row.cause %}<p role="alert">{{ row.cause }} · {{ row.errors|join:", " }}</p>{% endif %}
 {% if row.can_manage %}
@@ -20,7 +22,7 @@
 {% elif row.bundled_resume %}<p>Recovery on the original bundled Instagram scraper is pending. Saved progress is retained.</p>{% endif %}
 <details><summary>Job {{ row.job }} · Recent runs</summary>
 {% for run in row.history %}
-<details><summary>{{ run.started|date:"M j H:i" }} · {{ run.result }} · {{ run.error }} · Run {{ run.id }}</summary>
+<details><summary>{{ run.started|date:"M j H:i" }} · {{ run.result }} · {{ run.error }} · Run {{ run.id }}{% if run.task_id %} · Task {{ run.task_id }}{% endif %}</summary>
 <p>{{ run.requests|default_if_none:"—" }} requests in {{ run.elapsed|default_if_none:"—" }} s{% if run.fallback %} · Omkar hosted fallback{% endif %}</p>
 {% for failure in run.failures %}<p>{{ failure.endpoint }} · {{ failure.code }} · Service HTTP {{ failure.status|default_if_none:"unknown" }} · {{ failure.elapsed }} ms · Request <code>{{ failure.request_id }}</code></p>{% endfor %}
 </details>

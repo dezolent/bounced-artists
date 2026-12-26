@@ -244,10 +244,10 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
                 source = sources[index]
                 if probe and child is not None and source['platform'] not in unavailable:
                     failures[index] = 0 if healthy(source['port'], source['revision']) else failures.get(index, 0)+1
-                    if failures[index] >= 3 and not remote:
+                    if failures[index] >= 3:
                         raise RuntimeFailure(f"Provider unhealthy: {source['platform']}")
                 if child is not None and child.poll() is not None:
-                    if worker and not remote and source['platform'] not in unavailable:
+                    if worker and source['platform'] not in unavailable:
                         raise RuntimeFailure(f"Provider exited during collection: {source['platform']}")
                     if remote or sources[index]['platform'] in SOCIAL_PROVIDERS:
                         unavailable.add(sources[index]['platform'])

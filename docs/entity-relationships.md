@@ -291,6 +291,9 @@ erDiagram
     CONNECTION {
         uuid id PK
     }
+    QUEUESIGNAL {
+        uuid id PK
+    }
     SYNCJOB {
         uuid id PK
     }

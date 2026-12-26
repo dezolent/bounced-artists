@@ -1,5 +1,10 @@
 # Private scraper services · Phase 3A
 
+For [Phase 3B queue cutover](queue-cutover.md), keep the current provider
+selection fixed. Pass public origins and revisions to analytics, credentials
+only to the authorized collector. Resolve any reviewed bundled Instagram resume
+on finite cron before switching. No other private services are prerequisites.
+
 Use this runbook after the revision is reviewed and production activation is
 authorized. The default remains [bundled cron](self-hosted-scrapers.md). The
 existing database and dashboard publication paths are unchanged. There is no

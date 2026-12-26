@@ -140,7 +140,7 @@ class Workers:
         try:
             self.idle.put(self.start())
         except Exception:
-            print(json.dumps({"event":"worker_unavailable","time":contract.utc(),"level":"error"}), flush=True)
+            print(json.dumps({"event":"worker_unavailable","time":contract.utc(),"level":"error"})+"\n", end="", flush=True)
 
 
 class Service:
@@ -195,7 +195,7 @@ class Service:
                 "job_id":contract.trace_id(env.get("HTTP_X_BOUNCED_JOB")), "run_id":contract.trace_id(env.get("HTTP_X_BOUNCED_RUN")),
                 "attempt":attempt, "elapsed_ms":round((time.monotonic()-started)*1000),
                 "status":status, "upstream_status":upstream, "error_code":code, "category":contract.category(code),
-                **diagnostics}), flush=True)
+                **diagnostics})+"\n", end="", flush=True)
         start(f"{status} {'OK' if status == 200 else 'Error'}", headers)
         return [payload]
 
@@ -265,5 +265,5 @@ if __name__ == "__main__":
             os.dup2(sink.fileno(), 2)
         main()
     except Exception:
-        print(json.dumps({"event":"service_start_failed","time":contract.utc(),"level":"error"}), flush=True)
+        print(json.dumps({"event":"service_start_failed","time":contract.utc(),"level":"error"})+"\n", end="", flush=True)
         sys.exit(1)

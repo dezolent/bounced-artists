@@ -23,7 +23,16 @@ class Connection(UUIDTimestamped):
         return super().save(*args, **kwargs)
 
 
+class QueueSignal(UUIDTimestamped):
+    """Small, replaceable operational readings, independent of broker availability."""
+    name = models.CharField(max_length=40, unique=True)
+    payload = models.JSONField(default=dict, blank=True)
+
+
 class SyncJob(UUIDTimestamped):
+    # Keep the last offer after release for fair rotation across lost messages.
+    offered_at = models.DateTimeField(null=True, editable=False)
+    queue_binding = models.CharField(max_length=64, null=True, editable=False)
     lease_token = models.UUIDField(null=True, editable=False)
     lease_until = models.DateTimeField(null=True, editable=False)
     claimed_at = models.DateTimeField(null=True, editable=False)

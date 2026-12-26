@@ -2,6 +2,7 @@
 from datetime import timedelta
 import os
 import random
+import re
 
 from django.db import transaction
 from django.utils import timezone
@@ -43,6 +44,28 @@ def throttle(platform, until):
         window.save()
 
 
+def daily_window(job, date_time):
+    """Existing daily Cron strings are UTC. Never infer a cadence from a retry."""
+    match = re.fullmatch(r"([0-5]?\d) ([01]?\d|2[0-3]) \* \* \*", (job.schedule or "0 9 * * *").strip())
+    if not match:
+        return None
+    minute, hour = map(int, match.groups())
+    return date_time.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def due_at(job, now):
+    """Treat only old midnight success markers as legacy daily due times."""
+    from provenance.models import SyncRun
+    due = job.next_run_at
+    if due is None:
+        return daily_window(job, job.created_at or now) or job.created_at
+    if not (due.hour or due.minute or due.second or due.microsecond):
+        last = SyncRun.objects.filter(sync_job=job).order_by("-created_at", "-id").first()
+        if last and last.status == "succeeded" and last.finished_at and last.finished_at.date() < due.date():
+            return daily_window(job, due) or due
+    return due
+
+
 def schedule(job, platform, error, checkpoint, budget, queued, count):
     now = timezone.now()
     tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0)+timedelta(days=1)
@@ -50,7 +73,7 @@ def schedule(job, platform, error, checkpoint, budget, queued, count):
     if not error:
         for key in ("continuation", "blocked", "retry_count", "backfill", "resume_bundled_instagram"):
             cursor.pop(key, None)
-        job.next_run_at = tomorrow
+        job.next_run_at = (daily_window(job, tomorrow) or tomorrow) if queued else tomorrow
         return "complete"
     advanced = checkpoint and checkpoint.advanced
     if checkpoint and (count or advanced or "continuation" in cursor or checkpoint.state["branches"]):

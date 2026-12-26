@@ -102,6 +102,7 @@ DISPLAY = {
     'events.eventsource': ('created_at', 'updated_at', 'event', 'service', 'external_id', 'last_seen_at', 'source_status'),
     'events.ticketoffer': ('created_at', 'updated_at', 'event', 'event_source', 'url', 'offer_type', 'status'),
     'provenance.connection': ('created_at', 'updated_at', 'organization', 'artist', 'service', 'auth_type', 'status', 'expires_at'),
+    'provenance.queuesignal': ('name', 'updated_at'),
     'provenance.collectionbudget': ('provider', 'window', 'requests', 'resume_at'),
     'provenance.syncjob': ('created_at', 'updated_at', 'connection', 'job_type', 'schedule', 'next_run_at', 'enabled'),
     'provenance.syncrun': ('created_at', 'updated_at', 'sync_job', 'status', 'started_at', 'finished_at'),

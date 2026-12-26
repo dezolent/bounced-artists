@@ -104,3 +104,87 @@ def select_backend(job, platform, now):
         raise CollectionError("unsafe_backend_switch")
     return backend, (platform in remote and platform in fallback and not report["open_checkpoint"]
                      and inspect_switch(job, scraper_backend(platform, hosted=True), now)["safe"])
+
+
+def queue_backend(platform):
+    """Resolve the supervisor's exact loopback binding without provider credentials."""
+    from .backends import bundled_provider, scraper_mode, variable
+    remote, fallback = topology()
+    if fallback:
+        raise CollectionError("invalid_provider_selection")
+    if platform in SCRAPER_PLATFORMS and platform not in remote and scraper_mode() == "self_hosted":
+        expected = bundled_provider(platform)
+        if os.getenv(variable(platform, "URL")) and scraper_backend(platform) != expected:
+            raise CollectionError("invalid_scraper_backend")
+        return expected
+    return scraper_backend(platform)
+
+
+def queue_topology():
+    """Public backend identities only. Both supervisor and dispatcher must agree."""
+    from .checkpoints import content_hash
+    return content_hash({key:queue_backend(key).identity for key in sorted(SCRAPER_PLATFORMS)})
+
+
+def queue_review(job, now, link, *, details=None):
+    """Same policy at preflight, claim and delivery. Never repair a checkpoint here."""
+    from .catalog_services import enrichment_platform
+    from .runner import profile_fingerprint
+    platform = enrichment_platform(job)
+    cursor = job.cursor_json
+    if not isinstance(cursor, dict):
+        return "invalid_checkpoint", None
+    try:
+        backend = queue_backend(platform)
+        result = inspect_switch(job, backend, now) if platform in SCRAPER_PLATFORMS else None
+        if result and details is not None:
+            for key in ("open_checkpoint", "checkpoint_conflict", "same_day_conflict"):
+                details[key] = result[key]
+        if "resume_bundled_instagram" in cursor:
+            return "finish_reviewed_cron", None
+        if cursor.get("blocked"):
+            return "blocked", None
+        if result:
+            if result["checkpoint_conflict"]:
+                return "checkpoint_conflict", None
+            if result["same_day_conflict"]:
+                return "same_day_conflict", None
+        if not link:
+            return "invalid_profile", None
+        if "continuation" in cursor:
+            state = cursor["continuation"]
+            window = validate_state(state)
+            conn = job.connection
+            fingerprint = profile_fingerprint(platform, link.url, backend=backend)
+            owner = f"{conn.organization_id}:{conn.artist_id}:{conn.service_id}"
+            if (state["identity"] != f"{job.pk}:{link.pk}:{conn.pk}:{fingerprint}"
+                    or state.get("owner", owner) != owner or not now.date()-timedelta(days=6) <= window <= now.date()):
+                return "checkpoint_conflict", None
+            from django.db.models import Q
+            from .checkpoints import content_hash
+            from provenance.models import SourceRecord
+            bound = content_hash([str(value) for value in
+                (link.pk,conn.organization_id,conn.artist_id,conn.service_id)])
+            scope = Q(sync_run__counts_json__profile_binding=bound)
+            if "owner" not in state or state.get("legacy_receipts") is True:
+                scope |= Q(sync_run__counts_json__profile_binding__isnull=True,
+                           sync_run__counts_json__window=state["window"])
+            for key, branch in state["branches"].items():
+                if "pending" not in branch:
+                    continue
+                endpoint, _, locator = key.partition(":")
+                evidence = SourceRecord.objects.filter(scope, sync_run__sync_job=job, service_id=conn.service_id,
+                    organization_id=conn.organization_id, sync_run__counts_json__profile_fingerprint=fingerprint,
+                    object_type=endpoint, external_id=f"{locator}:{branch['page']}", payload_hash=branch["hash"],
+                    parser_version="omkar-public-v1", collector="omkar")
+                if "source_id" in branch:
+                    evidence = evidence.filter(pk=branch["source_id"])
+                else:
+                    evidence = evidence.filter(sync_run__counts_json__window=state["window"])
+                body = evidence.values_list("payload_json", flat=True).first()
+                if not body or content_hash(body) != branch["hash"]:
+                    return "missing_page_evidence", None
+        return "", backend
+    except CollectionError as exc:
+        from .http import safe_error_code
+        return safe_error_code(exc), None

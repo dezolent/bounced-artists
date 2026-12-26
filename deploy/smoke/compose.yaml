@@ -8,6 +8,8 @@ x-app: &app
     DJANGO_SETTINGS_MODULE: smoke_settings
     CELERY_BROKER_URL: redis://broker:6379/0
     ARTIST_SYNC_MODE: queue
+    ARTIST_SYNC_REQUEST_LIMIT: "24000"
+    ARTIST_SCRAPER_MODE: self_hosted
   depends_on:
     db: {condition: service_healthy}
     broker: {condition: service_started}
@@ -26,6 +28,7 @@ services:
       retries: 30
   broker:
     image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     tmpfs: [/data]
   setup:
     <<: *app

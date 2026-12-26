@@ -17,6 +17,7 @@ urlpatterns=[
     path('logout/',views.ArtistLogoutView.as_view(),name='logout'),
     path('app/',views.overview,name='overview'),
     path('app/operations/',operations.hub,name='operations'),
+    path('app/operations/collection/dispatch/',collection_operations.queue_control,name='queue-control'),
     path('app/operations/collection/',collection_operations.index,name='collection-operations'),
     path("app/operations/collection/provider/<slug:platform>/", collection_operations.provider_action, name="collection-provider-action"),
     path('app/operations/collection/<uuid:job_id>/action/',collection_operations.action,name='collection-action'),

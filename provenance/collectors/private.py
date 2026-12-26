@@ -112,6 +112,13 @@ class PrivateClient:
                 headers.update({"X-Bounced-Job":job, "X-Bounced-Run":run})
             maximum = 2048 if probe else MAX_BODY
             budget.take()
+            task_id = contract.trace_id(getattr(budget,"task_id",None))
+            if task_id and self.log:
+                # Emit before I/O so a killed process leaves an exact request to investigate.
+                budget.service_stats["last_request_id"] = request_id
+                print(json.dumps(dict(time=contract.utc(),event="scraper_request_started",level="info",
+                    service="coordinator",platform=self.platform,endpoint=endpoint,task_id=task_id,
+                    request_id=request_id,job_id=job,run_id=run,attempt=attempt))+"\n",end="",flush=True)
             status, response, raw = exchange(self.backend.origin, path+("?"+query if query else ""),
                                               headers, timeout, maximum)
             observed = contract.revision(response.get("X-Bounced-revision"))
@@ -168,11 +175,11 @@ class PrivateClient:
             event = dict(time=contract.utc(), event="scraper_request", level="error" if code else "info",
                          service="coordinator", platform=self.platform, revision=observed,
                          build=contract.revision(os.getenv("RAILWAY_GIT_COMMIT_SHA")), service_build=build,
-                         endpoint=endpoint, request_id=request_id, job_id=job, run_id=run, attempt=attempt,
+                         endpoint=endpoint, request_id=request_id, task_id=getattr(budget,"task_id",None), job_id=job, run_id=run, attempt=attempt,
                          elapsed_ms=round(elapsed*1000), status=status, upstream_status=upstream,
                          error_code=code, category=contract.category(code))
             if self.log:
-                print(json.dumps(event), flush=True)
+                print(json.dumps(event)+"\n",end="",flush=True)
             stats = budget.service_stats
             if probe:
                 stats.update(probe_at=event["time"], probe_request_id=request_id, probe_error=code, observed_revision=observed, service_build=build)

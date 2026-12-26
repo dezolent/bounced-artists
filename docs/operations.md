@@ -8,6 +8,12 @@ Canonical commands and environment/deployment reference. See [status](status.md)
 for dated evidence; use [architecture](database-architecture.md) for domain/access
 rules and [the import contract](dezolent-import-plan.md) for preservation rules.
 
+For the [Phase 3B cutover](queue-cutover.md), keep daily sync finite until
+the idle preflight is clean. Apply provenance 0007 from web only. Use the
+dedicated broker image and verify the signed pause, two-sample drain and
+original Instagram binding before restoring cron. Never combine this change
+with a scraper migration.
+
 ## Local development
 
 Python 3.14; dependencies pinned with hashes in `requirements.txt`. Follow the

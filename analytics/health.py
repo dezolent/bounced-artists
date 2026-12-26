@@ -75,6 +75,14 @@ def status(artist, *, staff=False):
             coverage=coverage, items=number(counts.get("processed")),
             limited=bool(counts.get("provider_limits")), paused=paused, failed=bool(run and run.status=="failed"))
         if staff:
+            from deploy.scrapers.contract import trace_id
+            from provenance.leases import route
+            data["queue"] = route(job) if job.job_type=="daily_public_platform" else "marketing"
+            data["queue_wait"] = number(counts.get("queue_wait_seconds"))
+            data["dispatch_lag"] = number(counts.get("dispatch_lag_seconds"))
+            data["task_id"] = trace_id(counts.get("task_id"))
+            data["claim"] = ("expired" if not job.lease_until or job.lease_until<=timezone.now()
+                             else "running" if job.claimed_at else "pending") if job.lease_token else None
             data["bundled_resume"] = "resume_bundled_instagram" in job.cursor_json
             if data["provider"] == "instagram" and data["blocked"] and job.job_type == "daily_public_platform":
                 from provenance.collectors.cutover import can_resume_instagram, requires_instagram_review
@@ -162,7 +170,7 @@ def service_history(rows, now):
                 service["upstream"] = "data received"
             elif any(f["code"].startswith(("provider_", "http_")) for f in failures):
                 service["upstream"] = "rejected or unavailable"
-        entry = dict(id=run.pk, started=run.started_at, result=receipt_outcome(run) or run.status,
+        entry = dict(id=run.pk, task_id=trace_id(counts.get("task_id")), started=run.started_at, result=receipt_outcome(run) or run.status,
                      error=safe_error_code(run.error_summary) if run.error_summary else "",
                      fallback=counts.get("hosted_fallback") is True, failures=failures,
                      requests=number(counts.get("requests")), elapsed=number(counts.get("elapsed_seconds")))

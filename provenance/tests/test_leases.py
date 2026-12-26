@@ -23,6 +23,7 @@ class LeaseTests(TransactionTestCase):
         Organization.objects.get_or_create(slug="bounced-studio", defaults={"name":"Bounced Studio"})
         test_collectors.DailySyncTests.setUp(self)
         test_collectors.DailySyncTests.configure(self)
+        SyncJob.objects.update(next_run_at=timezone.now())
         self.pk = SyncJob.objects.get().pk
 
     def test_claims_are_exclusive_and_delivery_rechecks_pause(self):
