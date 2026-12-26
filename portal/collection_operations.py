@@ -16,6 +16,7 @@ from provenance.collectors.http import CollectionError
 from provenance.collectors.backends import SCRAPER_PLATFORMS
 from provenance.collectors.catalog_services import enrichment_platform
 from provenance.collectors.checkpoints import CHECKPOINT_ERRORS
+from provenance.collectors.cutover import can_resume_instagram, requires_instagram_review
 from provenance.collectors.runner import JOB_TYPE, job_profile
 from provenance.models import AuditEvent, CollectionBudget, SyncJob, SyncRun
 from .operations import operator_required
@@ -82,12 +83,18 @@ def action(request, job_id):
                 return HttpResponse("Verify the active customer profile first.",status=409)
         job.enabled = task=="resume"
         fields.append("enabled")
-    elif task=="retry":
+    elif task in {"retry", "resume_instagram"}:
         run = SyncRun.objects.filter(sync_job=job).order_by("-created_at","-pk").first()
         if (job.cursor_json.get("provider_paused") or not job.enabled or not run or run.status!="failed" or
                 (job.lease_until and job.lease_until>timezone.now())):
             return HttpResponse(status=409)
-        if run.error_summary in CHECKPOINT_ERRORS:
+        if task == "resume_instagram":
+            if not can_resume_instagram(job, run, timezone.now()):
+                return HttpResponse("The original Instagram checkpoint cannot be resumed safely.", status=409)
+            job.cursor_json["resume_bundled_instagram"] = job.cursor_json["continuation"]["identity"]
+        elif requires_instagram_review(job, run):
+            return HttpResponse("Review the original Instagram checkpoint before retrying.", status=409)
+        elif run.error_summary in CHECKPOINT_ERRORS:
             job.cursor_json.pop("continuation",None)
         job.cursor_json.pop("blocked",None)
         job.cursor_json.pop("retry_count",None)

@@ -4,10 +4,12 @@ Keep upstream source intact. Reuse shared enrichment lookups and preserve its
 exception taxonomy without exposing exception text or retrying login gates.
 """
 from collections import OrderedDict
+from contextvars import ContextVar
 from copy import deepcopy
 from functools import wraps
 import importlib
 import json
+import re
 import threading
 import time
 
@@ -16,30 +18,75 @@ class PublicPageDenied(Exception):
     """Keep a web denial out of the pinned mobile-to-web retry handler."""
 
 
+POST_READER = ContextVar("post_reader", default=None)
+POST_FAILURE = ContextVar("post_failure", default=None)
+WEB_CURSOR = "bounced-web-v1:"
+
+
+def post_failure(exc, transport):
+    # Fixed categories only. The pinned transport may include URLs and credentials.
+    if isinstance(exc, transport.InstagramGated):
+        return "login"
+    if isinstance(exc, transport.InstagramBlocked):
+        return "denied"
+    if type(exc) is not transport.InstagramUpstreamError:
+        return "upstream"
+    message = str(exc)
+    if message.startswith("request failed:"):
+        return "transport"
+    if re.match(r"HTTP 5[0-9]{2} on ", message):
+        return "server_error"
+    if message.startswith("could not parse JSON from "):
+        return "invalid_json"
+    return "upstream"
+
+
 def install_instagram_posts(users, transport):
-    """Reuse the pinned public reader only on a failed first-page transport."""
+    """Keep a recovered public timeline on its original reader across restarts."""
     mobile = users._app_posts
+
+    def web_page(user, cursor):
+        POST_READER.set("web" if cursor else "web_recovery")
+        try:
+            posts, following, more = users._web_posts(user, cursor)
+        except (transport.InstagramGated, transport.InstagramBlocked) as denial:
+            POST_FAILURE.set(post_failure(denial, transport))
+            raise PublicPageDenied() from denial
+        except transport.InstagramUpstreamError as exc:
+            POST_FAILURE.set(post_failure(exc, transport))
+            raise
+        # A missing GraphQL connection parses as an empty timeline. Never seal it.
+        if (not isinstance(posts, list) or not posts or
+                any(not isinstance(item, dict) or not item.get("id") or not item.get("code") for item in posts)
+                or type(more) is not bool or (more and (not isinstance(following, str)
+                    or not following.strip() or len(following) + len(WEB_CURSOR) > 2048
+                    or "://" in following or re.search(r"[\x00-\x1f\x7f]", following)))):
+            POST_FAILURE.set("invalid_web_page")
+            raise transport.InstagramUpstreamError("unverified public timeline")
+        return posts, WEB_CURSOR + following if more else None, more
 
     @wraps(mobile)
     def first_page(user, cursor):
+        privacy = user.get("is_private")
+        public = (privacy is False or (type(privacy) is int and privacy == 0)) and user.get("username")
+        if cursor and cursor.startswith(WEB_CURSOR):
+            if not public or cursor == WEB_CURSOR:
+                raise transport.InstagramUpstreamError("unverified public timeline")
+            return web_page(user, cursor[len(WEB_CURSOR):])
+        POST_READER.set("mobile")
         try:
             return mobile(user, cursor)
+        except (transport.InstagramGated, transport.InstagramBlocked) as denial:
+            # The pinned get_posts catches these classes and retries on web.
+            # A denial must terminate this branch even if the user is public.
+            POST_FAILURE.set(post_failure(denial, transport))
+            raise PublicPageDenied() from denial
         except transport.InstagramUpstreamError as exc:
-            # The pinned transport also uses subclasses for rate limits,
-            # login requirements and invalid queries. Preserve those unchanged.
-            if (type(exc) is not transport.InstagramUpstreamError or cursor or
-                    user.get("is_private") is not False or not user.get("username") or
-                    not str(exc).startswith(("request failed:", "HTTP 5"))):
+            cause = post_failure(exc, transport)
+            POST_FAILURE.set(cause)
+            if cursor or not public or cause not in {"transport", "server_error", "invalid_json"}:
                 raise
-            try:
-                page = users._web_posts(user, None)
-            except (transport.InstagramGated, transport.InstagramBlocked) as denial:
-                raise PublicPageDenied() from denial
-            # The web reader can return an empty list on a missing connection.
-            # Do not overwrite a real upstream failure with an unverified empty feed.
-            if not page[0]:
-                raise
-            return page
+            return web_page(user, None)
 
     users._app_posts = first_page
 

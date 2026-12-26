@@ -440,7 +440,7 @@ def cached_fetch(fetch, reuse, *, official=False, platform=""):
     return get
 
 
-def collect(platform, locator, budget, *, reuse=None, music_ids=(), is_artist_music=None, catalog_seeds=(), seed_finished=None, feature_access=None, reserve_request=None, progress=None):
+def collect(platform, locator, budget, *, reuse=None, music_ids=(), is_artist_music=None, catalog_seeds=(), seed_finished=None, feature_access=None, reserve_request=None, progress=None, recovery_token=None):
     if platform in {"shazam", "musixmatch"}:
         raise CollectionError("unsupported_platform")
     if platform == "spotify-audio-features":
@@ -448,7 +448,13 @@ def collect(platform, locator, budget, *, reuse=None, music_ids=(), is_artist_mu
         if not catalog_seeds:
             return iter(())
         return collect_audio_features(rapid_audio_client(budget), catalog_seeds, seed_finished=seed_finished, access_state=feature_access, reserve_request=reserve_request or (lambda: True))
-    client = omkar_client(platform, budget)
+    if recovery_token is not None:
+        from .private import PrivateClient
+        recovery = PrivateClient(platform, budget, recovery_token=recovery_token)
+        recovery.get("/ready")
+        client = recovery.get
+    else:
+        client = omkar_client(platform, budget)
     def fetch(path, **params):
         # JsonClient already separates transport and retry time. Also time
         # injected adapters that do not use that client (offline replays).

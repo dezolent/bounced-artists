@@ -1,14 +1,45 @@
 """Read-only deployment checks. Never request platform data."""
 import json
+import os
 from django.core.management.base import BaseCommand, CommandError
+from django.db.models import F
 from django.utils import timezone
 from artists.customer_workspaces import collection_artists
 from provenance.collectors.backends import SCRAPER_PLATFORMS, credential, scraper_backend, topology
-from provenance.collectors.cutover import inspect_switch
-from provenance.collectors.http import Budget, CollectionError, JsonClient, safe_error_code
+from provenance.collectors.cutover import inspect_switch, instagram_resume_target
+from provenance.collectors.http import Budget, CollectionError, safe_error_code
 from provenance.collectors.private import PrivateClient
-from provenance.collectors.runner import JOB_TYPE, enrichment_platform
+from provenance.collectors.policy import is_throttled
+from provenance.collectors.runner import JOB_TYPE, eligible_job, enrichment_platform, job_profile
 from provenance.models import SyncJob
+
+
+def job_report(job, backend, platform, now, throttled):
+    report = inspect_switch(job, backend, now)
+    cursor = job.cursor_json if isinstance(job.cursor_json, dict) else {}
+    eligible = eligible_job(job.pk)
+    try:
+        valid = eligible and job_profile(eligible)
+    except (CollectionError, ValueError, TypeError, AttributeError):
+        valid = False
+    report.update(blocked=bool(cursor.get("blocked")), provider_paused=bool(cursor.get("provider_paused")),
+                  enabled=job.enabled, cooldown=throttled, claimed=bool(job.lease_token))
+    compatible = report["safe"]
+    if platform == "instagram" and report["open_checkpoint"]:
+        report["bundled_resume_requested"] = "resume_bundled_instagram" in cursor
+        try:
+            original = instagram_resume_target(job, now)
+        except (CollectionError, ValueError, TypeError, AttributeError):
+            report["bundled_resume_compatible"] = False
+        else:
+            report["bundled_resume_compatible"] = (
+                backend.mode == "self_hosted" and backend.revision == original.revision
+                and (platform in topology()[0] or backend == original))
+        if report["bundled_resume_requested"]:
+            compatible = report["bundled_resume_compatible"]
+    report["eligible_for_cron"] = bool(valid and not throttled and not job.lease_token and compatible
+                                       and os.getenv("ARTIST_SYNC_MODE", "cron") == "cron")
+    return report
 
 
 class Command(BaseCommand):
@@ -41,8 +72,11 @@ class Command(BaseCommand):
                            fallback_enabled=platform in fallback, status="configured")
                 if options["preflight"]:
                     jobs = SyncJob.objects.filter(job_type=JOB_TYPE, connection__artist__in=collection_artists(),
+                        connection__organization_id=F("connection__artist__organization_id"),
                         connection__service__slug=platform).select_related("connection__service")
-                    row["jobs"] = [inspect_switch(job,backend) for job in jobs if enrichment_platform(job)==platform]
+                    now, throttled = timezone.now(), is_throttled(platform)
+                    row["jobs"] = [job_report(job, backend, platform, now, throttled)
+                                   for job in jobs if enrichment_platform(job)==platform]
                     if any(not item["safe"] for item in row["jobs"]):
                         row["status"] = "unsafe_switch"
                         failed = True

@@ -64,7 +64,7 @@ class ProviderAdapterTests(TestCase):
                                     InstagramUpstreamError=UpstreamError)
         user = {"username":"collector", "is_private":False}
         mobile = Mock(side_effect=UpstreamError("HTTP 502 on feed"))
-        page = ([{"id":"1"}], "next", True)
+        page = ([{"id":"1","code":"p1"}], None, False)
         web = Mock(return_value=page)
         users = SimpleNamespace(_app_posts=mobile, _web_posts=web)
         routes = self.routes()
@@ -80,7 +80,7 @@ class ProviderAdapterTests(TestCase):
             (user, None, UpstreamError("invalid response")),
         ):
             mobile.side_effect = error
-            with self.assertRaises(type(error)):
+            with self.assertRaises(module.PublicPageDenied if isinstance(error, (Gated, Blocked)) else type(error)):
                 users._app_posts(profile, cursor)
         self.assertEqual(web.call_count, 1)
         mobile.side_effect = UpstreamError("request failed: private text")
@@ -90,6 +90,59 @@ class ProviderAdapterTests(TestCase):
         web.side_effect = Blocked("private message")
         denied = json.loads(routes.call("users/posts", routes.get_posts))
         self.assertEqual(denied, {"error":"provider_blocked", "error_code":"provider_blocked"})
+
+    def test_public_numeric_flag_and_recovered_web_cursor_survive_a_new_process(self):
+        transport = SimpleNamespace(InstagramBlocked=Blocked, InstagramGated=Gated,
+                                    InstagramUpstreamError=UpstreamError)
+        user = {"username":"collector", "is_private":0}
+        mobile = Mock(side_effect=UpstreamError("HTTP 503 on feed"))
+        web = Mock(side_effect=[([{"id":"1","code":"a"}], "next", True),
+                                ([{"id":"2","code":"b"}], None, False)])
+        def start():
+            module = self.adapters()
+            users = SimpleNamespace(_app_posts=mobile, _web_posts=web)
+            module.install_instagram_posts(users, transport)
+            return module, users
+        module, users = start()
+        _, cursor, more = users._app_posts(user, None)
+        self.assertTrue(more)
+        self.assertEqual(module.POST_READER.get(), "web_recovery")
+        self.assertEqual(module.POST_FAILURE.get(), "server_error")
+        module, users = start()
+        self.assertEqual(users._app_posts(user, cursor), ([{"id":"2","code":"b"}], None, False))
+        self.assertEqual(module.POST_READER.get(), "web")
+        web.assert_called_with(user, "next")
+        mobile.assert_called_once()
+        for privacy in (True, None, "false", 1):
+            with self.assertRaises(UpstreamError):
+                users._app_posts(dict(user, is_private=privacy), cursor)
+        self.assertEqual(web.call_count, 2)
+
+    def test_unverified_pages_and_denials_do_not_resolve_as_success(self):
+        module = self.adapters()
+        transport = SimpleNamespace(InstagramBlocked=Blocked, InstagramGated=Gated,
+                                    InstagramUpstreamError=UpstreamError)
+        user = {"username":"collector", "is_private":False}
+        mobile = Mock(side_effect=UpstreamError("could not parse JSON from secret"))
+        web = Mock()
+        users = SimpleNamespace(_app_posts=mobile, _web_posts=web)
+        module.install_instagram_posts(users, transport)
+        for page in [([], None, False), ([{}], None, False), ([{"id":"1","code":"x"}], None, True),
+                     ([{"id":"1","code":"x"}], "https://invalid.example", True)]:
+            web.return_value = page
+            with self.assertRaises(UpstreamError):
+                users._app_posts(user, None)
+            self.assertEqual(module.POST_FAILURE.get(), "invalid_web_page")
+        web.reset_mock()
+        for error in [Gated("login"), Blocked("HTTP 429")]:
+            mobile.side_effect = error
+            with self.assertRaises(module.PublicPageDenied):
+                # Match the pinned reader's exception handling, not just the inner call.
+                try:
+                    users._app_posts(user, None)
+                except (Blocked, Gated):
+                    users._web_posts(user, None)
+        web.assert_not_called()
 
     def test_shared_lookup_reuse_is_bounded_and_does_not_cache_failures_or_mutations(self):
         module = self.adapters()

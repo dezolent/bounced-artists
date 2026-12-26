@@ -2,7 +2,9 @@
 from dataclasses import dataclass
 import hashlib
 import ipaddress
+import json
 import os
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
 from .http import CollectionError
@@ -19,6 +21,13 @@ class ScraperBackend:
     @property
     def identity(self):
         return hashlib.sha256(f'{self.mode}\0{self.origin}\0{self.revision}'.encode()).hexdigest()
+
+
+def bundled_instagram():
+    """Only the reviewed loopback target can finish a bundled Instagram job."""
+    manifest = Path(__file__).resolve().parents[2] / "deploy/scrapers/sources.json"
+    source = next(row for row in json.loads(manifest.read_text()) if row["platform"] == "instagram")
+    return ScraperBackend("self_hosted", f"http://127.0.0.1:{source['port']}", source["revision"])
 
 
 def scraper_mode():

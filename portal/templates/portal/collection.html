@@ -15,6 +15,9 @@
 <p>Elapsed {{ row.elapsed|default_if_none:"—" }} s · Fetch {{ row.fetch|default_if_none:"—" }} s · Retry waits {{ row.wait|default_if_none:"—" }} s · Persistence {{ row.persistence|default_if_none:"—" }} s</p>
 {% if row.cause %}<p role="alert">{{ row.cause }} · {{ row.errors|join:", " }}</p>{% endif %}
 {% if row.can_manage %}
+{% if row.can_resume_instagram %}<p>This batch has saved progress on the original bundled Instagram scraper. Resume it there on the next scheduled run. After completion, new work uses the configured service on the next UTC date.</p>
+{% elif row.needs_instagram_review %}<p>Recovery is on hold. Check the saved profile, checkpoint date, provider pause and cooldown before retrying.</p>
+{% elif row.bundled_resume %}<p>Recovery on the original bundled Instagram scraper is pending. Saved progress is retained.</p>{% endif %}
 <details><summary>Job {{ row.job }} · Recent runs</summary>
 {% for run in row.history %}
 <details><summary>{{ run.started|date:"M j H:i" }} · {{ run.result }} · {{ run.error }} · Run {{ run.id }}</summary>
@@ -26,7 +29,8 @@
 <input type="hidden" name="version" value="{{ row.version }}">
 {% if row.paused %}<button class="button button-secondary" name="action" value="resume">Resume</button>{% else %}
 <button class="button button-secondary" name="action" value="pause">Pause</button>
-{% if row.failed and not row.active and not row.provider_paused %}<button class="button button-secondary" name="action" value="retry">Retry failed batch</button><span>Next eligible {{ row.dispatch }}</span>{% endif %}{% endif %}
+{% if row.can_resume_instagram %}<button class="button button-secondary" name="action" value="resume_instagram">Resume on original Instagram scraper</button>
+{% elif row.failed and not row.active and not row.provider_paused and not row.bundled_resume and not row.needs_instagram_review %}<button class="button button-secondary" name="action" value="retry">Retry failed batch</button><span>Next eligible {{ row.dispatch }}</span>{% endif %}{% endif %}
 <button class="button button-secondary" name="action" value="rebuild">Rebuild snapshot</button>
 <label>History days <input type="number" name="days" value="7" min="1" max="31"></label>
 <button class="button button-primary" name="action" value="backfill">Backfill reports</button>

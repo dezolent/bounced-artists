@@ -61,7 +61,7 @@ class ScraperBackendTests(SimpleTestCase):
         from provenance.collectors.backends import SCRAPER_PLATFORMS
         env={'ARTIST_SCRAPER_MODE':'self_hosted',**{'ARTIST_SCRAPER_'+p.upper().replace('-','_')+'_URL':'http://127.0.0.1:18100' for p in SCRAPER_PLATFORMS}}
         out=StringIO()
-        with patch.dict(os.environ,env,clear=True),patch('provenance.management.commands.check_scraper_backends.JsonClient') as client:
+        with patch.dict(os.environ,env,clear=True),patch('provenance.management.commands.check_scraper_backends.PrivateClient') as client:
             call_command('check_scraper_backends',stdout=out)
         client.assert_not_called()
         self.assertEqual(len(json.loads(out.getvalue())['backends']),6)

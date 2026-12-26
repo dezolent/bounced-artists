@@ -27,7 +27,7 @@ def adapter(pipe, source):
     sys.path.insert(0, str(source))
     import bottle
     import routes
-    from adapters import install
+    from adapters import POST_FAILURE, POST_READER, install
     install(source.name, routes)
     app = bottle.default_app()
     pipe.send_bytes(b"ready")
@@ -44,6 +44,8 @@ def adapter(pipe, source):
                 meta["wait"] = dict(headers).get("Retry-After", "")
                 value = dict(headers).get("X-Bounced-Upstream-Status", "")
                 meta["upstream"] = int(value) if re_full_digits(value, 3) and 100 <= int(value) < 600 else None
+            POST_READER.set(None)
+            POST_FAILURE.set(None)
             raw = b"".join(app(env, start))
             body = json.loads(raw) if len(raw) <= MAX_BODY else None
             if not isinstance(body, dict):
@@ -62,11 +64,15 @@ def adapter(pipe, source):
                 body = {}
             elif status != 200:
                 raise ValueError
-            result = json.dumps([status, code, body, meta["wait"], meta["upstream"]], allow_nan=False).encode()
+            diagnostics = {}
+            if source.name == "instagram" and path == "/users/posts":
+                diagnostics = {"posts_reader":POST_READER.get() or "lookup",
+                               "posts_issue":POST_FAILURE.get()}
+            result = json.dumps([status, code, body, meta["wait"], meta["upstream"], diagnostics], allow_nan=False).encode()
             if len(result) > MAX_BODY:
                 raise ValueError
         except Exception:
-            result = b'[502,"invalid_service_response",{},"",null]'
+            result = b'[502,"invalid_service_response",{},"",null,{}]'
         pipe.send_bytes(result)
 
 
@@ -115,7 +121,7 @@ class Workers:
         try:
             process, pipe = self.idle.get_nowait()
         except Empty:
-            return 503, "service_busy", {}, "2", None
+            return 503, "service_busy", {}, "2", None, {}
         try:
             pipe.send_bytes(json.dumps([path, query]).encode())
             if pipe.poll(seconds):
@@ -128,7 +134,7 @@ class Workers:
         self.discard(process)
         # Never replay an interrupted request. Recover capacity independently.
         threading.Thread(target=self.replace, daemon=True).start()
-        return 504, "service_timeout", {}, "", None
+        return 504, "service_timeout", {}, "", None, {}
 
     def replace(self):
         try:
@@ -152,6 +158,7 @@ class Service:
         public_probe = path in {"/health", "/__bounced_health", "/live"}
         auth = env.get("HTTP_AUTHORIZATION", "").encode()
         status, code, body, wait, upstream = 200, "", {}, "", None
+        diagnostics = {}
         if env.get("REQUEST_METHOD") != "GET" or env.get("CONTENT_LENGTH") not in (None,"","0") or env.get("HTTP_TRANSFER_ENCODING"):
             status, code = 405, "invalid_request"
         elif not public_probe and not any(hmac.compare_digest(auth, b"Bearer " + key) for key in self.tokens):
@@ -166,7 +173,7 @@ class Service:
         else:
             seconds = env.get("HTTP_X_BOUNCED_TIMEOUT_MS", "")
             limit = min(self.timeout, max(0.01, int(seconds)/1000)) if re_full_digits(seconds, 6) else self.timeout
-            status, code, body, wait, upstream = self.workers.fetch(path, query, limit)
+            status, code, body, wait, upstream, diagnostics = self.workers.fetch(path, query, limit)
         if code:
             body = {"error":code, "error_code":code}
         payload = json.dumps(body, allow_nan=False).encode()
@@ -187,7 +194,8 @@ class Service:
                 "service":"scraper-"+platform, **self.identity, "endpoint":endpoint, "request_id":request_id,
                 "job_id":contract.trace_id(env.get("HTTP_X_BOUNCED_JOB")), "run_id":contract.trace_id(env.get("HTTP_X_BOUNCED_RUN")),
                 "attempt":attempt, "elapsed_ms":round((time.monotonic()-started)*1000),
-                "status":status, "upstream_status":upstream, "error_code":code, "category":contract.category(code)}), flush=True)
+                "status":status, "upstream_status":upstream, "error_code":code, "category":contract.category(code),
+                **diagnostics}), flush=True)
         start(f"{status} {'OK' if status == 200 else 'Error'}", headers)
         return [payload]
 

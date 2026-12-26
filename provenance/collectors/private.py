@@ -13,7 +13,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from deploy.scrapers import contract
-from .backends import credential, scraper_backend
+from .backends import bundled_instagram, credential, scraper_backend
 from .http import Budget, CollectionError, request_endpoint, safe_error_code
 
 UNAVAILABLE = {"service_connection", "service_dns", "service_timeout", "service_busy", "provider_startup_unavailable"}
@@ -73,9 +73,12 @@ def retry_after(value):
 
 
 class PrivateClient:
-    def __init__(self, platform, budget, *, log=True):
+    def __init__(self, platform, budget, *, log=True, recovery_token=None):
         self.platform = platform
-        self.backend = scraper_backend(platform)
+        if recovery_token is not None and (platform != "instagram" or not contract.valid_token(recovery_token)):
+            raise CollectionError("service_unauthorized")
+        self._recovery_token = recovery_token
+        self.backend = bundled_instagram() if recovery_token else scraper_backend(platform)
         if self.backend.mode != "self_hosted" or not self.backend.revision:
             raise CollectionError("invalid_scraper_backend")
         self.budget = budget
@@ -102,7 +105,7 @@ class PrivateClient:
         status, code, observed, build = None, "", "unknown", "unknown"
         upstream = None
         try:
-            headers = {"Accept":"application/json", "Authorization":"Bearer "+credential(self.platform),
+            headers = {"Accept":"application/json", "Authorization":"Bearer "+(self._recovery_token or credential(self.platform)),
                 "X-Request-ID":request_id, "X-Bounced-Attempt":str(attempt),
                 "X-Bounced-Timeout-Ms":str(max(1, int(timeout*1000)-100))}
             if job and run:

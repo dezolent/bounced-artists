@@ -101,6 +101,15 @@ def smoke(folder, replay):
         print("CORRELATED",service,event["endpoint"],event["request_id"],event["status"],event["category"],
               event["job_id"],event["run_id"], flush=True)
 
+    if "instagram" in names:
+        # Mount only the replay. The synthetic routes.py must not shadow the pinned route.
+        output = invoke("docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+                        "-v", f"{FIXTURES}/posts_replay.py:/tests/posts_replay.py:ro",
+                        "-e", "PYTHONPATH=/runtime:/opt/provider/instagram",
+                        "-w", "/opt/provider/instagram", "--entrypoint", "python",
+                        "bounced-instagram:test", "/tests/posts_replay.py")
+        assert "PASS pinned Instagram route" in output
+        print("PASS pinned Instagram route, web recovery, pagination and login denial", flush=True)
     try:
         compose("up","-d","--wait",*names,*([] if replay else ["db"]))
         if replay:
@@ -108,6 +117,7 @@ def smoke(folder, replay):
             return
         run("probe")
         run("setup")
+        run("instagram-recovery", "instagram")
         baseline = benchmark("bundled","")
         for platform in sorted(SOURCES):
             assert benchmark("only-"+platform,platform)==baseline

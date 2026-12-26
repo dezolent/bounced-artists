@@ -20,9 +20,9 @@ from provenance.validation import SECRET_KEYS
 from .checkpoints import CHECKPOINT_ERRORS, Continuation, Progress, content_hash, profile_scope
 from .http import Budget, CollectionError, ENDPOINT_NAMES, safe_error_code
 from .backends import scraper_backend, topology
-from .cutover import select_backend
+from .cutover import instagram_resume_target, select_backend
 from .private import UNAVAILABLE
-from deploy.scrapers.contract import category, utc
+from deploy.scrapers.contract import VERSION, category, utc
 from .providers import PLATFORMS, REUSABLE_ENDPOINTS, SnapshotCache, collect, profile_locator
 from . import catalog as catalog_discovery
 from .catalog_services import enrichment_platform
@@ -411,15 +411,24 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     budget = Budget(job_request_limit, parent=total_budget, seconds=job_time_limit)
     from .policy import is_throttled, reserve_attempt
     lease = job.lease_token
+    job_id, original_platform = str(job.pk), enrichment_platform(job)
+    was_blocked = isinstance(job.cursor_json, dict) and job.cursor_json.get("blocked")
+
+    def skip(reason):
+        summary["skipped"] += 1
+        if progress:
+            progress(dict(event="job_skipped", job_id=job_id, platform=original_platform,
+                          status="skipped", reason=reason))
+
     job = eligible_job(job.pk, force=force)
     if job and (job.lease_token != lease or queued != bool(lease)):
         if queued:
             raise Continuation("lease_lost")
-        summary["skipped"] += 1
-        return None
-    if not job or is_throttled(enrichment_platform(job)):
-        summary["skipped"] += 1
-        return None
+        return skip("lease_mismatch")
+    if not job:
+        return skip("blocked" if was_blocked and not force else "ineligible")
+    if is_throttled(enrichment_platform(job)):
+        return skip("provider_throttled")
     platform = enrichment_platform(job)
     if queued:
         budget.reserve = lambda: reserve_attempt(platform)
@@ -428,8 +437,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     except (CollectionError, ValueError, TypeError, AttributeError):
         link = None
     if not link:
-        summary["skipped"] += 1
-        return None
+        return skip("invalid_profile")
     job._cron_lock = getattr(total_budget,"cron_lock",False)
     job._write_guard = write_guard(job, link)
     # Keep the public profile URL fingerprint compatible. A newly verified
@@ -445,8 +453,20 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     from provenance.leases import fence
     remote, _ = topology()
     layout = "remote" if platform in remote else "bundled"
+    resume = "resume_bundled_instagram" in job.cursor_json
     try:
-        backend, may_fallback = select_backend(job, platform, started)
+        if resume:
+            if (queued or force or platform != "instagram" or
+                    os.environ.get("ARTIST_SCRAPER_CONTRACT") != VERSION):
+                raise CollectionError("unsafe_backend_switch")
+            configured = scraper_backend(platform)
+            backend = instagram_resume_target(job, started, link=link)
+            if (configured.mode != "self_hosted" or configured.revision != backend.revision or
+                    (platform not in remote and configured != backend)):
+                raise CollectionError("unsafe_backend_switch")
+            layout, may_fallback = "bundled", False
+        else:
+            backend, may_fallback = select_backend(job, platform, started)
     except CollectionError as exc:
         # Configuration failures are isolated. Never seal or mutate the cursor
         # under the wrong backend, even for a forced or queued attempt.
@@ -487,8 +507,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     except Continuation:
         if queued:
             raise
-        summary["skipped"] += 1
-        return None
+        return skip("write_guard")
     budget.job_id, budget.run_id = str(job.pk), str(run.pk)
     budget.attempt = job.cursor_json.get("retry_count", 0) + 1
     run._metric_writer = MetricWriter()
@@ -507,6 +526,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
 
     def counts():
         return {"outcome":outcome, "http_retries":budget.retries,
+                "bundled_resume":resume,
                 "topology":layout if backend.mode=="self_hosted" or budget.hosted_fallback else backend.mode,
                 "dispatch":"queue" if queued else "cron", "service_stats":budget.service_stats,
                 "hosted_fallback":budget.hosted_fallback, "expected_revision":expected_revision,
@@ -546,6 +566,14 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
 
     def rows():
         nonlocal backend, fingerprint, checkpoint, provider_limits
+        if resume and platform in remote:
+            from scripts.self_hosted_sync import RuntimeFailure, instagram_recovery_provider
+            try:
+                with instagram_recovery_provider(budget) as token:
+                    yield from collect(platform, link.url, budget, recovery_token=token, **options)
+            except RuntimeFailure:
+                raise CollectionError("provider_startup_unavailable") from None
+            return
         try:
             yield from collect(platform, link.url, budget, **options)
             return
@@ -572,6 +600,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     emit("job_started")
     if budget.hosted_fallback:
         emit("hosted_fallback")
+    stream = rows()
     try:
         if checkpoint and checkpoint.invalid:
             raise CollectionError("invalid_checkpoint")
@@ -609,7 +638,7 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
                 seeds_processed += 1
                 save_progress()
             options["seed_finished"] = seed_finished
-        for row in rows():
+        for row in stream:
             budget.check_time()
             run._page = checkpoint if checkpoint and checkpoint.page_key == (row.endpoint, row.external_id) else None
             if run._page and checkpoint.replaying:
@@ -677,6 +706,8 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     except Exception:
         incomplete = True
         error = "unexpected_collection_error"
+    finally:
+        stream.close()
     if incomplete:
         for code in ("http_429","http_401","http_403","provider_login_required","provider_blocked"):
             if any(code in errors for errors in endpoint_errors.values()):

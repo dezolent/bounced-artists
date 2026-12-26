@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Finite cron supervisor for private, pinned scraper processes (no Django import)."""
 import argparse
+from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -18,7 +19,8 @@ MANIFEST = APP_ROOT / 'deploy/scrapers/sources.json'
 PROVIDER_HOME = Path('/opt/provider-python')
 SOURCE_ROOT = Path('/opt/scrapers')
 SOCIAL_PROVIDERS = frozenset({'youtube', 'instagram', 'tiktok'})
-sys.path.insert(0, str(APP_ROOT))
+if __name__ == "__main__":
+    sys.path.insert(0, str(APP_ROOT))
 from deploy.scrapers.contract import ENVIRONMENT as PROVIDER_ENVIRONMENT, VERSION, selection
 
 
@@ -72,6 +74,59 @@ def stop_children(children):
         child.wait()
 
 
+def launch_provider(source, environment, token, provider_home, source_root, *, new_session):
+    # Never give a child Django, database, remote service or storage credentials.
+    allowed = PROVIDER_ENVIRONMENT[source['platform']]
+    child_env = {key: value for key, value in environment.items()
+                 if key in ('HOME', 'LANG', 'TZ', 'PATH', 'SSL_CERT_FILE', 'SSL_CERT_DIR')
+                 or key in allowed}
+    child_env.update(SCRAPER_TOKEN=token,
+                     RAILWAY_GIT_COMMIT_SHA=environment.get("RAILWAY_GIT_COMMIT_SHA", ""),
+                     PYTHONHOME=str(provider_home), LD_LIBRARY_PATH=str(provider_home / 'lib'),
+                     PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1', PORT=str(source['port']))
+    return subprocess.Popen(
+        [str(provider_home / 'bin/python3.12'), str(APP_ROOT / 'deploy/scrapers/serve.py'), str(source['port'])],
+        cwd=source_root / source['platform'], env=child_env,
+        stdout=None, stderr=subprocess.DEVNULL, start_new_session=new_session)
+
+
+@contextmanager
+def instagram_recovery_provider(budget):
+    """One approved cron job. Keep the child in the supervised sync process group."""
+    source = next(row for row in json.loads(MANIFEST.read_text()) if row["platform"] == "instagram")
+    directory = SOURCE_ROOT / "instagram"
+    port = source["port"]
+    token = secrets.token_urlsafe(36)
+    try:
+        if (not (directory / "LICENSE").is_file() or
+                (directory / ".source-revision").read_text().strip() != source["revision"]):
+            raise RuntimeFailure("provider_startup_unavailable")
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", port))
+        child = launch_provider(source, os.environ, token, PROVIDER_HOME, SOURCE_ROOT, new_session=False)
+    except OSError:
+        raise RuntimeFailure("provider_startup_unavailable") from None
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            budget.check_time()
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeFailure("provider_startup_unavailable")
+            if healthy(port, source["revision"]):
+                break
+            time.sleep(0.1)
+        yield token
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
 def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT,
                 command=None, environment=None, ready_timeout=60, health_only=False, worker=False):
     """Start bundled providers, verify imports/health, run the bounded existing sync."""
@@ -120,25 +175,11 @@ def run_runtime(sources, *, provider_home=PROVIDER_HOME, source_root=SOURCE_ROOT
         for signum in (signal.SIGTERM, signal.SIGINT):
             previous_handlers[signum] = signal.signal(signum, interrupted)
         for source in sources:
-            # Provider code does not receive Django/database/storage credentials or
-            # an Omkar hosted key. Preserve its own documented optional settings.
-            allowed = PROVIDER_ENVIRONMENT[source['platform']]
-            child_env = {key: value for key, value in environment.items()
-                         if key in ('HOME', 'LANG', 'TZ', 'PATH', 'SSL_CERT_FILE', 'SSL_CERT_DIR')
-                         or key in allowed}
             token = secrets.token_urlsafe(36)
             environment["ARTIST_SCRAPER_"+source["platform"].upper()+"_TOKEN"] = token
-            child_env.update(SCRAPER_TOKEN=token,
-                             RAILWAY_GIT_COMMIT_SHA=environment.get("RAILWAY_GIT_COMMIT_SHA", ""),
-                             PYTHONHOME=str(provider_home),
-                             LD_LIBRARY_PATH=str(provider_home / 'lib'),
-                             PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1',
-                             PORT=str(source['port']))
             try:
-                children.append(subprocess.Popen(
-                    [str(provider_python), str(APP_ROOT / 'deploy/scrapers/serve.py'), str(source['port'])],
-                    cwd=source_root / source['platform'], env=child_env,
-                    stdout=None, stderr=subprocess.DEVNULL, start_new_session=True))
+                children.append(launch_provider(source, environment, token, provider_home, source_root,
+                                                new_session=True))
             except OSError:
                 if health_only or (not remote and source['platform'] not in SOCIAL_PROVIDERS):
                     raise

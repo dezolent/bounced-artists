@@ -69,6 +69,51 @@ def replay(platform):
     print("PASS single-service replay",platform,flush=True)
 
 
+def resume_bundled():
+    """Mixed-mode cron with a held checkpoint and an actual ephemeral Instagram child."""
+    from django.db import transaction
+    from provenance.collectors.backends import bundled_instagram, scraper_backend
+    from provenance.collectors.cutover import can_resume_instagram, inspect_switch
+    from provenance.collectors.runner import run_due
+    from provenance.models import SyncJob, SyncRun, SourceRecord
+    from django.utils import timezone
+
+    def outage(path, **kwargs):
+        if path == "/users/profile":
+            return {"id":"42","username":"collector","is_private":False,"follower_count":9}
+        if path == "/users/posts":
+            raise CollectionError("provider_upstream_error")
+        assert path == "/users/reels"
+        return {"reels":[]}
+
+    with transaction.atomic():
+        job = SyncJob.objects.get(connection__service__slug="instagram")
+        SyncJob.objects.exclude(pk=job.pk).update(enabled=False)
+        original, remote = bundled_instagram(), scraper_backend("instagram")
+        with patch.dict(os.environ, ARTIST_REMOTE_SCRAPERS="", ARTIST_SCRAPER_INSTAGRAM_URL=original.origin), \
+                patch("provenance.collectors.providers.omkar_client", return_value=outage):
+            for _ in range(4):
+                assert run_due()["failed"] == 1
+        job.refresh_from_db()
+        assert can_resume_instagram(job, SyncRun.objects.latest("created_at"), timezone.now())
+        assert inspect_switch(job, remote)["checkpoint_conflict"]
+        job.cursor_json["resume_bundled_instagram"] = job.cursor_json["continuation"]["identity"]
+        job.cursor_json.pop("blocked")
+        job.cursor_json.pop("retry_count")
+        job.save()
+        assert run_due()["succeeded"] == 1
+        job.refresh_from_db()
+        receipt = SyncRun.objects.get(status="succeeded")
+        assert receipt.counts_json["backend_identity"] == original.identity
+        assert receipt.counts_json["bundled_resume"] and not receipt.counts_json["service_stats"]["probe_error"]
+        assert "continuation" not in job.cursor_json and "resume_bundled_instagram" not in job.cursor_json
+        assert SourceRecord.objects.filter(object_type="users-reels").count() == 1
+        assert inspect_switch(job, remote)["same_day_conflict"]
+        assert scraper_backend("instagram") == remote
+        transaction.set_rollback(True)
+    print("PASS isolated bundled Instagram recovery with remote selection retained", flush=True)
+
+
 def collect(stage):
     import django
     django.setup()
@@ -79,6 +124,8 @@ def collect(stage):
     from artists.models import Artist, ArtistProfileLink, Service
     from provenance.models import SyncJob, SyncRun, SourceRecord
     assert settings.DATABASES["default"]["NAME"]=="bounced_smoke"
+    if stage=="instagram-recovery":
+        return resume_bundled()
     if stage=="setup":
         call_command("migrate",interactive=False,verbosity=0)
         call_command("seed_artists",stdout=StringIO())

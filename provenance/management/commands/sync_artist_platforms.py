@@ -53,6 +53,9 @@ class Command(BaseCommand):
             platform = event.get("platform", "unknown")
             description = {"job_started": "started", "job_progress": "progress", "job_finished": event.get("status", "finished")}.get(event["event"], event["event"])
             message = f"{platform} collection {description}"
+            if event["event"] == "job_skipped":
+                level = "warn"
+                message = f"{platform} collection skipped ({event['reason']})"
             if event.get("error_code"):
                 message += f": {event['error_code']}"
             self.stdout.write(json.dumps({**record(event), "level": level, "message": message}, sort_keys=True))

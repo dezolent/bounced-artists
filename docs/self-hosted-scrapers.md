@@ -233,10 +233,14 @@ current job, after upstream has exhausted its own retries. Independent endpoints
 continue; the job still records incomplete coverage and fails. Ordinary HTTP
 400/404 and catalog identity mismatches retain their existing safeguards.
 For a verified public Instagram profile the adapter can reuse the pinned web
-reader on a mobile first-page connection failure or HTTP 5xx. It requires a
-nonempty response. This recovery does not apply to later cursors, denials,
-rate limits or unknown privacy. If posts remain unavailable, the job still
+reader on a mobile first-page connection failure, malformed JSON or HTTP 5xx.
+It requires explicit public visibility (false or numeric zero) and a nonempty
+page with stable IDs and codes. The returned web cursor carries its reader
+across process restarts. Existing mobile cursors stay on mobile. Denials,
+rate limits and unknown privacy never trigger this fallback. If posts remain unavailable, the job still
 fails. Inspect `endpoint_errors` separately from the Reels coverage limit.
+For a blocked bundled Instagram checkpoint after a private service cutover,
+see [resuming on the original scraper](scraper-services.md#resume-blocked-instagram-jobs-after-switching-to-private-dns).
 After a social endpoint exhausts its HTTP 429 retries, the client avoids further
 calls to that endpoint for the current job; the incomplete job remains eligible
 for a later retry. YouTube video descriptions can attach an existing song when

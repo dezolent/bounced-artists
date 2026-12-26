@@ -48,7 +48,7 @@ def schedule(job, platform, error, checkpoint, budget, queued, count):
     tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0)+timedelta(days=1)
     cursor = job.cursor_json
     if not error:
-        for key in ("continuation", "blocked", "retry_count", "backfill"):
+        for key in ("continuation", "blocked", "retry_count", "backfill", "resume_bundled_instagram"):
             cursor.pop(key, None)
         job.next_run_at = tomorrow
         return "complete"

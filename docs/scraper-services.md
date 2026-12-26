@@ -40,7 +40,7 @@ for key in instagram tiktok youtube spotify apple_music soundcloud; do
 done
 .venv/bin/python scripts/smoke_scrapers.py --replay instagram
 .venv/bin/python scripts/smoke_scrapers.py
-DJANGO_SETTINGS_MODULE=config.settings.test .venv/bin/python manage.py test provenance.tests.test_private_services provenance.tests.test_scraper_runtime portal.tests.test_collection_operations provenance.tests.test_phase2_replay provenance.tests.test_process_resume
+DJANGO_SETTINGS_MODULE=config.settings.test .venv/bin/python manage.py test provenance.tests.test_private_services provenance.tests.test_scraper_runtime portal.tests.test_collection_operations provenance.tests.test_phase2_replay provenance.tests.test_process_resume provenance.tests.test_instagram_recovery provenance.tests.test_provider_adapters
 make verify
 DJANGO_SETTINGS_MODULE=config.settings.test CELERY_BROKER_URL=redis://127.0.0.1:56379/14 .venv/bin/python manage.py test scripts.smoke_queues
 sh scripts/smoke_images.sh
@@ -53,7 +53,10 @@ For a single build, set `key=instagram` and execute just the loop body.
 The local build label above identifies the checkout base if it contains
 uncommitted changes. Railway supplies the actual Git revision on deployment.
 
-The full service smoke test compares source hashes, metric values and
+Both Instagram replay and the full service smoke test exercise the pinned
+Bottle posts route with synthetic mobile and web readers in an isolated
+container. The full test also resumes a blocked Instagram checkpoint using
+a temporary child with the remote selection unchanged. It compares source hashes, metric values and
 revisions, job counts and published dashboard content across nine topologies.
 Only time-of-day differences are ignored in dashboard timestamps. It also
 stops Spotify, interrupts one Instagram page, resumes
@@ -284,6 +287,54 @@ before removing that permission. No fallback is allowed after partial writes,
 with conflicting evidence or pending checkpoints, on a cooldown, auth or
 identity failure, or to bypass platform restrictions. No service receives
 the hosted key. A manual fallback to another URL is unsupported.
+
+## Resume blocked Instagram jobs after switching to private DNS
+
+An authenticated `/ready` response can succeed while the coordinator returns
+`unsafe_switch`. The address is part of the backend identity even for identical
+source revisions. Midnight UTC ends the previous day's evidence window. A
+saved continuation and an operator block both survive midnight.
+
+For an Instagram posts outage that began on the bundled scraper, use the
+following procedure after release approval.
+
+1. Deploy the reviewed web, daily and Instagram code together at idle. Keep
+   the daily service on `deploy/scrapers/Dockerfile`, the normal supervisor
+   command and the existing schedule. Keep Instagram selected remotely and
+   preserve the service URL, token reference and source pin. This recovery
+   needs no new Railway variables, schema migration, volume or public endpoint.
+2. Inspect **Staff → Operations → Collection health → scraper-instagram →
+   View artist jobs**. Confirm the affected artist's most recent failed
+   receipt, `users-posts` failure and original bundled identity. The existing
+   coordinator preflight also reports `blocked`, `cooldown`, `claimed`,
+   `eligible_for_cron`, `bundled_resume_requested` and, for open Instagram
+   jobs, `bundled_resume_compatible`. Compatibility describes the original
+   backend only. Remote `safe` stays false while a different binding exists.
+3. For each affected job, use **Resume on original Instagram scraper** once.
+   This signed, audited staff action schedules a retry, retains the exact
+   checkpoint and leaves unrelated jobs alone. It does not fetch data in
+   the web request. A missing button warrants investigation of the failed
+   receipt, pause, cooldown, lease, profile, fingerprint, checksum and date.
+   Never edit the job cursor, override a rejected check or force a run.
+4. The next eligible cron revalidates the binding and starts a temporary
+   loopback child only for that job. The child receives a short-lived local
+   credential and the same pinned source. It cannot use the remote service
+   token or a hosted fallback. Check `job_finished` for `bundled_resume=true`,
+   `topology=bundled`, actual progress and the original backend identity.
+   `job_skipped` includes a job ID, platform and reason. On a posts error,
+   correlate `scraper_request` by request ID and inspect `posts_reader` and
+   `posts_issue`. No external error text or cursors are logged.
+5. Successful completion retires the approval and continuation through the
+   normal scheduler. A new eligible job uses the selected remote service
+   the following UTC date. Verify its receipt, coverage and dashboard dates.
+   An incomplete attempt stays on the original binding and remains subject
+   to normal budgets and stall limits. Repeated failures require review.
+
+This path requires the bundled interpreter, cron mode and a valid sealed
+checkpoint within the current or six preceding UTC dates. It refuses changed
+ownership, a different source revision, conflicting same-day evidence and
+ambiguous prior receipts. Resolve the underlying outage if the reader still
+fails. The application cannot infer that a missing feed is empty.
 
 ## Instagram triage
 
