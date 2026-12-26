@@ -206,3 +206,57 @@
   });
   enhance(editor);
 })();
+
+// Delegation also handles fanlinks added inside the catalog editor.
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-paths-url]');
+  if (!button) return;
+  const picker = button.closest('[data-fanlink-picker]');
+  const path = picker.closest('.form-field').querySelector('input');
+  const website = path.form.elements.namedItem(path.name.replace(/url_path$/, 'website'));
+  const choices = picker.querySelector('select');
+  const status = picker.querySelector('[role="status"]');
+  choices.hidden = true;
+  if (website.value && website.value !== button.dataset.site) {
+    status.textContent = 'Website discovery is unavailable for the selected site.';
+    return;
+  }
+  status.textContent = 'Reading the public sitemap…';
+  button.disabled = true;
+  try {
+    const response = await fetch(button.dataset.pathsUrl, {
+      method: 'POST',
+      headers: {Accept: 'application/json'},
+      body: new URLSearchParams({
+        csrfmiddlewaretoken: path.form.elements.csrfmiddlewaretoken.value,
+        website: button.dataset.site
+      })
+    });
+    const result = await response.json();
+    if (!response.ok || !Array.isArray(result.paths)) {
+      status.textContent = result.error || 'Unable to load website paths. Try again later.';
+      return;
+    }
+    choices.replaceChildren(new Option('Choose a website path…', ''));
+    for (const value of result.paths) choices.add(new Option(value, value));
+    choices.hidden = false;
+    status.textContent = `Found ${result.paths.length} paths. Choose one to fill the URL path field.`;
+    choices.onchange = () => {
+      if (!choices.value) return;
+      if (website.value && website.value !== button.dataset.site) {
+        status.textContent = 'Select the matching website first.';
+        return;
+      }
+      website.value = button.dataset.site;
+      path.value = choices.value;
+      path.dispatchEvent(new Event('input', {bubbles: true}));
+      choices.hidden = true;
+      status.textContent = 'Review the path and save your changes.';
+    };
+    choices.focus();
+  } catch {
+    status.textContent = 'Unable to load website paths. Try again or enter a path manually.';
+  } finally {
+    button.disabled = false;
+  }
+});

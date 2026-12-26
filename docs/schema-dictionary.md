@@ -1276,10 +1276,11 @@ Ownership: inherits from publishing.Website via website.
 | `recording_id ForeignKey FK→catalog.Recording (PROTECT) NULL` |
 | `release_id ForeignKey FK→catalog.Release (PROTECT) NULL` |
 | `slug SlugField` |
+| `url_path CharField` |
 | `title CharField` |
 | `status CharField` |
 
-Constraints: fanlink_exactly_one_target; fanlink_website_slug_unique. Indexes: FK/PK/unique indexes.
+Constraints: fanlink_exactly_one_target; fanlink_website_slug_unique; fanlink_active_path_unique. Indexes: FK/PK/unique indexes.
 
 ### FanlinkDestination (`publishing_fanlinkdestination`)
 

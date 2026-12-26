@@ -521,7 +521,7 @@ class DezolentImporter:
             title = recording.title if recording else release.title
             fanlink = self._mapped(FanlinkPage, f"fanlink:{page_row['key']}", match=lambda slug=slug: FanlinkPage.objects.filter(website=self.website, slug=slug).first())
             if fanlink is None:
-                fanlink = self._save(FanlinkPage(id=stable_id(f"fanlink:{page_row['key']}"), website=self.website, recording=recording, release=release, slug=slug, title=title, status="draft"), created=True)
+                fanlink = self._save(FanlinkPage(id=stable_id(f"fanlink:{page_row['key']}"), website=self.website, recording=recording, release=release, slug=slug, url_path=page_row["path"], title=title, status="draft"), created=True)
                 self.field_hashes[f"fanlink:{page_row['key']}"] = {"title": json_hash(title)}
             else:
                 self._merge_fields(fanlink, f"fanlink:{page_row['key']}", {"title": title})

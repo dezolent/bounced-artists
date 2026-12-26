@@ -144,3 +144,18 @@ html:not(.js-enhanced) [data-password-toggle]{display:none}
 .insight-filters input,.insight-filters select{width:100%;min-height:44px;border:1px solid var(--border,#303842);border-radius:7px;background:var(--panel,#181d25);color:var(--text,#e8edf4);padding:10px 12px;font:inherit}.insight-filters input:focus,.insight-filters select:focus{outline:2px solid var(--accent,#72b8ff);outline-offset:2px}
 
 .collection-status .table-wrap{overflow-x:auto}.collection-status table{width:100%;min-width:500px;border-collapse:collapse;text-align:left}.collection-status th,.collection-status td{padding:14px 18px 14px 0;vertical-align:top}.collection-status th{font-size:12px;color:var(--muted);font-weight:500}.collection-status td{border-top:1px solid var(--border);line-height:1.6}.collection-status td:first-child{white-space:nowrap}.collection-status .muted{margin:6px 0 0}
+
+/* Fanlink website addresses and sitemap comparison. */
+.fanlink-url{color:var(--accent);overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:3px}
+.fanlink-paths{margin-bottom:22px}
+.fanlink-paths .muted{font-size:13px;line-height:1.6;margin:10px 0 18px}
+.path-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 0;font-size:14px;line-height:1.8;overflow-wrap:anywhere}
+.path-row+.path-row{border-top:1px solid var(--border)}
+.path-row .filter-form{padding:0;min-width:0;max-width:100%}
+.path-row select{max-width:100%;min-width:0}
+.path-row .button{flex-shrink:0}
+.fanlink-picker{margin-top:10px}
+html:not(.js-enhanced) .fanlink-picker,.fanlink-picker select[hidden]{display:none}
+.fanlink-picker select{margin-top:10px;width:100%;min-width:0}
+.fanlink-picker [role=status]:not(:empty){display:block;margin-top:8px}
+@media(max-width:640px){.path-row{align-items:flex-start;flex-direction:column}.path-row .filter-form{width:100%}}

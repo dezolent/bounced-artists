@@ -54,7 +54,7 @@ PRESENTATIONS = {
     'release-assets': Presentation(('release.title','asset.display_name'), (('Purpose','purpose'),('Primary','is_primary'),('Type','asset.mime_type')), ('release__title','asset__display_name','purpose','asset__mime_type')),
     'recording-links': Presentation(('recording.title','platform_object.service.name'), (('Destination','platform_object.title'),('Relationship','relationship_type'),('URL','platform_object.url')), ('recording__title','platform_object__service__name','platform_object__title','platform_object__url','relationship_type'), 'review_status'),
     'release-links': Presentation(('release.title','platform_object.service.name'), (('Destination','platform_object.title'),('URL','platform_object.url')), ('release__title','platform_object__service__name','platform_object__title','platform_object__url'), 'review_status'),
-    'fanlinks': Presentation(('title',), (('Song','recording.title'),('Release','release.title'),('Website','website.domain'),('Slug','slug')), ('title','recording__title','release__title','website__domain','slug'), 'status'),
+    'fanlinks': Presentation(('title',), (('Song','recording.title'),('Release','release.title'),('Website','website.domain'),('URL path','resolved_path')), ('title','recording__title','release__title','website__domain','slug','url_path'), 'status'),
     'destinations': Presentation(('fanlink_page.title','platform_object.service.name'), (('Label','label'),('Destination','platform_object.title'),('URL','platform_object.url'),('Order','sort_order'),('Enabled','enabled')), ('fanlink_page__title','platform_object__service__name','platform_object__title','platform_object__url','label')),
     'pages': Presentation(('title',), (('Website','website.domain'),('Path','path'),('Type','page_type')), ('title','website__domain','path','page_type'), 'publication_status'),
     'seo': Presentation(('page.title',), (('SEO title','title'),('Website','page.website.domain'),('Path','page.path'),('Canonical URL','canonical_url'),('Robots','robots')), ('page__title','title','page__website__domain','page__path','canonical_url')),
@@ -150,6 +150,15 @@ def search_queryset(queryset,kind,query):
     """Search the declared human names/metadata within an already scoped set."""
     if not query:
         return queryset
+    if kind == 'fanlinks' and query.startswith(('/', 'https://')):
+        # Include implicit paths on older rows when searching by a pasted URL.
+        from publishing.fanlinks import possible_slugs
+        path = query.split('/', 3)[-1] if query.startswith('https://') else query.lstrip('/')
+        path = '/' + path
+        if query.startswith('https://'):
+            queryset = queryset.filter(website__domain__iexact=query.split('/')[2])
+        candidates = queryset.filter(Q(url_path=path) | Q(url_path='', slug__in=possible_slugs(path))).select_related('website')
+        return queryset.filter(pk__in=[f.pk for f in candidates if f.resolved_path == path])
     predicates=Q()
     for path in PRESENTATIONS[kind].search:
         predicates|=Q(**{f'{path}__icontains':query})

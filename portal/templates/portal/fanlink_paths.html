@@ -1,0 +1,51 @@
+{% extends 'portal/base.html' %}
+{% block title %}Website fanlinks{% endblock %}
+{% block section_name %}Fanlinks / Website{% endblock %}
+{% block content %}
+<a class="back-link" href="{% url 'portal:resources' artist.pk 'fanlinks' %}">{% include 'portal/includes/icon.html' with name='back' %}Back to fanlinks</a>
+<div class="page-heading">
+  <div><span class="eyebrow">{{ site.domain }}</span><h1>Website fanlinks<span class="accent">.</span></h1>
+    <p>{% if not error %}Found {{ total }} fanlinks in the public sitemap. {% endif %}You can review paths here before saving any changes.</p>
+  </div>
+  {% include 'portal/includes/pull_fanlinks.html' %}
+</div>
+{% if error %}
+  <div class="panel" role="alert"><h2>Couldn’t load website paths</h2><p>{{ error }} Your saved links are unchanged. You can also enter a URL path in the fanlink editor.</p></div>
+{% else %}
+  {% if missing %}
+  <section class="panel fanlink-paths">
+    <h2>Missing from the sitemap ({{ missing|length }})</h2>
+    <p class="muted">Check each address on the website. Choose a replacement to review it in the editor.</p>
+    {% for link in missing %}
+      <div class="path-row"><div><strong>{{ link.title }}</strong><br>{% include 'portal/includes/fanlink_url.html' with fanlink=link %}</div>
+        <form method="get" class="filter-form" action="{% url 'portal:edit' artist.pk 'fanlinks' link.pk %}">
+          {% if available %}<select name="url_path" aria-label="Replacement path for {{ link.title }}"><option value="">Keep current path</option>
+            {% for path in available %}<option>{{ path }}</option>{% endfor %}
+          </select>{% endif %}
+          <button type="submit" class="button button-secondary">Review</button>
+        </form>
+      </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+  <section class="panel fanlink-paths">
+    <h2>Available paths ({{ available|length }})</h2>
+    <p class="muted">These paths have no match among your editable fanlinks. Choose an existing song or release when adding a fanlink.</p>
+    {% for path in available %}
+      <div class="path-row">
+        <a class="fanlink-url" href="https://{{ site.domain }}{{ path }}" target="_blank" rel="noopener noreferrer">{{ path }} ↗</a>
+        <a href="{% url 'portal:create' artist.pk 'fanlinks' %}?url_path={{ path|urlencode }}" class="button button-secondary">Use path</a>
+      </div>
+    {% empty %}<p>All website paths match your fanlinks.</p>{% endfor %}
+  </section>
+  <section class="panel fanlink-paths">
+    <h2>Matched paths ({{ matched|length }})</h2>
+    {% for link in matched %}
+      <div class="path-row">
+        <a href="{% url 'portal:detail' artist.pk 'fanlinks' link.pk %}">{{ link.title }}</a>
+        {% include 'portal/includes/fanlink_url.html' with fanlink=link %}
+      </div>
+    {% empty %}<p>None of your editable fanlinks match the website yet.</p>{% endfor %}
+  </section>
+{% endif %}
+{% endblock %}

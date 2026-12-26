@@ -69,7 +69,7 @@ def links(artist):
 
 def ga_window(rows, start, end, fanlink):
     """Exact first-party overlap, or GA4 event-level estimates for a single window."""
-    path = "/stream/"+fanlink.slug
+    path = fanlink.resolved_path
     users = defaultdict(set)
     counts = {}
     for row in rows:
@@ -91,7 +91,7 @@ def ga_window(rows, start, end, fanlink):
         counts = {name:len(users[name]) for name in EVENTS}
     viewers = counts.get("page_view")
     clickers = len(users["page_view"] & users[CLICK]) if overlap else counts.get(CLICK)
-    return dict(fanlink=str(fanlink.pk), start=str(start), end=str(end), viewers=viewers, clickers=clickers,
+    return dict(fanlink=str(fanlink.pk), path=path, host=fanlink.website.domain, start=str(start), end=str(end), viewers=viewers, clickers=clickers,
                 method="viewer intersection" if overlap else "event Total users estimate",
                 events=counts, rate=str(Decimal(clickers)/viewers) if viewers and clickers is not None else None)
 
@@ -132,7 +132,7 @@ def live_rows(account, start, end, fanlinks):
         fields = ("hostName","pagePath","eventName")
         for link in fanlinks:
             for first, last in windows(start,end):
-                exact = {"hostName":link.website.domain, "pagePath":"/stream/"+link.slug}
+                exact = {"hostName":link.website.domain, "pagePath":link.resolved_path}
                 filters = [{"filter":{"fieldName":k,"stringFilter":{"matchType":"EXACT","caseSensitive":True,
                            "value":v}}} for k,v in exact.items()]
                 offset = 0
@@ -217,7 +217,8 @@ def store(account, start, end, facts, *, asset=None, file_hash="", live=False, t
     linked = set(CampaignLink.objects.filter(account=account,approved=True,fanlink__in=valid).values_list("ad_id",flat=True))
     for identity, fact in facts.items():
         if "fanlink" in fact:
-            require(valid.filter(pk=fact["fanlink"]).exists())
+            link = valid.select_for_update(of=("self",)).filter(pk=fact["fanlink"]).first()
+            require(link is not None and fact["path"] == link.resolved_path and fact["host"] == link.website.domain)
         digest = canonical(fact)
         latest = evidence(account).filter(external_id=identity).order_by("-observed_at","-created_at").first()
         if latest and latest.payload_hash == digest:

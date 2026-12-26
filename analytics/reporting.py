@@ -119,6 +119,10 @@ def reports(user, artist, start, end, allowed):
                 if fact["fanlink"] not in allowed:
                     continue
                 data = {k:fact[k] for k in ("fanlink","start","end","method","viewers","clickers","rate","events")}
+                link = allowed[fact["fanlink"]]
+                # Original imports predate path selection and always queried the slug.
+                data["path"] = fact.get("path", "/stream/" + link.slug)
+                data["host"] = fact.get("host", link.website.domain)
             else:
                 link = mappings.get(fact["ad"])
                 if not link:
@@ -140,7 +144,7 @@ def release_report(user, artist, release_id, baseline=7):
     recordings = {t["recording_id"] for t in tracks}
     allowed = {str(f.pk):f for f in links(artist).filter(Q(release=release)|Q(recording_id__in=recordings))}
     result = dict(title=release.title, release=release.pk, tracks=tracks, baseline=baseline,
-                  fanlinks=[dict(id=k,slug=f.slug) for k,f in allowed.items()], milestones=[], campaigns=[], conversions=[])
+                  fanlinks=[dict(id=k,slug=f.slug,path=f.resolved_path,url=f.website_url) for k,f in allowed.items()], milestones=[], campaigns=[], conversions=[])
     if not release.release_date or release.date_precision!="day":
         result.update(unavailable="A day-precision release date is required.")
         return result

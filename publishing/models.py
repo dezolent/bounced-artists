@@ -3,6 +3,7 @@ from django.db import models
 from django.db.models import Q
 from core.schema import UUIDTimestamped, EditorialRecord
 from catalog.models import validate_asset_ownership
+from .fanlinks import default_path, possible_slugs, validate_path, website_url
 
 
 class Website(EditorialRecord):
@@ -54,14 +55,38 @@ class FanlinkPage(EditorialRecord):
     recording = models.ForeignKey("catalog.Recording", on_delete=models.PROTECT, null=True, blank=True)
     release = models.ForeignKey("catalog.Release", on_delete=models.PROTECT, null=True, blank=True)
     slug = models.SlugField(max_length=200)
+    url_path = models.CharField(
+        "URL path", max_length=500, blank=True, default="", db_default="", validators=[validate_path],
+        help_text="Choose a website path or enter one such as /stream/do-u-feel-it. Leave blank for the automatic path.",
+    )
     title = models.CharField(max_length=300)
     status = models.CharField(max_length=20, choices=[("draft", "Draft"), ("approved", "Approved"), ("published", "Published")], default="draft")
     class Meta:
-        constraints = [models.CheckConstraint(condition=(Q(recording__isnull=False, release__isnull=True) | Q(recording__isnull=True, release__isnull=False)), name="fanlink_exactly_one_target"), models.UniqueConstraint(fields=["website", "slug"], name="fanlink_website_slug_unique")]
+        constraints = [models.CheckConstraint(condition=(Q(recording__isnull=False, release__isnull=True) | Q(recording__isnull=True, release__isnull=False)), name="fanlink_exactly_one_target"), models.UniqueConstraint(fields=["website", "slug"], name="fanlink_website_slug_unique"),
+                       models.UniqueConstraint(fields=["website", "url_path"], condition=~Q(url_path="") & Q(archived_at__isnull=True), name="fanlink_active_path_unique")]
+
+    @property
+    def resolved_path(self):
+        return self.url_path or default_path(self.website.domain, self.slug, release=bool(self.release_id))
+
+    @property
+    def website_url(self):
+        return website_url(self.website.domain, self.resolved_path)
+
     def clean(self):
         target = self.recording if self.recording_id else self.release if self.release_id else None
+        if not self.website_id:
+            return
         if target and target.organization_id != self.website.organization_id:
             raise ValidationError("Fanlink target must belong to website organization.")
+        if self.archived_at is None and self.slug:
+            path = self.resolved_path
+            others = FanlinkPage.objects.filter(website_id=self.website_id, archived_at__isnull=True).exclude(pk=self.pk)
+            candidates = others.filter(Q(url_path=path) | Q(url_path="", slug__in=possible_slugs(path)))
+            if any((saved or default_path(self.website.domain, slug, release=bool(release))) == path
+                   for saved, slug, release in candidates.values_list("url_path", "slug", "release_id")):
+                raise ValidationError({"url_path": "This website path is already used by another fanlink."})
+
     def save(self, *args, **kwargs):
         self.full_clean()
         return super().save(*args, **kwargs)

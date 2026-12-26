@@ -40,6 +40,9 @@ def _retired_match(user,artist,kind,form):
         if not isinstance(constraint,UniqueConstraint):
             continue
         names=constraint.fields
+        if kind == 'fanlinks' and 'url_path' in names:
+            # A mutable address is not an identity for restoring archived records.
+            continue
         if not names:
             if kind!='aliases':
                 continue

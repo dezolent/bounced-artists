@@ -1,0 +1,5 @@
+<form method="post" action="{% url 'portal:fanlink-paths' artist.pk %}">
+  {% csrf_token %}
+  <input type="hidden" name="website" value="{{ site.pk }}">
+  <button type="submit" class="button button-secondary">Pull from website</button>
+</form>

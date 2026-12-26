@@ -358,13 +358,14 @@ class CatalogEditorExtendedTests(TestCase):
         platform = self.platform_object()
         data, editor = self.payload()
         section = self.section(editor, 'fanlinks')
-        prefix = append_row(data, section, website=website.pk, slug='song', title='Song destinations')
+        prefix = append_row(data, section, website=website.pk, slug='song', title='Song destinations', url_path='/listen/new-song')
         nested = section.empty_form.nested_sections[0]
         append_row(data, nested, prefix=f'{prefix}-destinations', platform_object=platform.pk, label='Listen', sort_order=1, enabled=True)
         self.assert_saved(self.client.post(self.url, data))
         fanlink = FanlinkPage.objects.get(recording=self.song, slug='song')
         destination = fanlink.destinations.get()
         self.assertEqual(fanlink.website_id, website.pk)
+        self.assertEqual(fanlink.resolved_path, '/listen/new-song')
         self.assertEqual(destination.platform_object_id, platform.pk)
         self.assertEqual((destination.label, destination.sort_order, destination.enabled), ('Listen', 1, True))
 

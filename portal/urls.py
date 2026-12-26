@@ -6,7 +6,7 @@ from . import user_management
 from . import system_accounts
 from . import publication
 from . import operations, review_queue, collection_operations
-from . import insights
+from . import insights, fanlink_sites
 
 app_name='portal'
 urlpatterns=[
@@ -41,6 +41,7 @@ urlpatterns=[
     path('app/artists/<uuid:artist_id>/insights/<uuid:source_id>/',insights.detail,name='insight-detail'),
     path('app/artists/<uuid:artist_id>/publish/',publication.publish,name='publish'),
     path('app/artists/<uuid:artist_id>/publication-settings/',publication.publication_settings,name='publication-settings'),
+    path('app/artists/<uuid:artist_id>/fanlinks/website/',fanlink_sites.discover,name='fanlink-paths'),
     path('app/artists/<uuid:artist_id>/catalog/',views.catalog,name='catalog'),
     path('app/artists/<uuid:artist_id>/review/<uuid:website_id>/',review,name='review'),
     path('app/artists/<uuid:artist_id>/request-review/',views.request_review,name='request-review'),

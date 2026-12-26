@@ -121,6 +121,32 @@ class ReportingTests(TestCase):
         with self.assertRaises(ValueError):
             m.configure(self.other.pk,"meta-ads","456","UTC")
 
+    def test_custom_path_used_for_live_request_offline_rows_and_historical_evidence(self):
+        self.link.url_path = "/listen/private-song/"
+        self.link.save()
+        self.account.job.enabled = True
+        with patch.dict(os.environ, REPORT_INGEST_ENABLED="1", GA4_READ_TOKEN="fixture"), patch.object(
+                m.JsonClient, "request", return_value={"rows": []}) as request:
+            list(m.live_rows(self.account, self.day, self.day, [self.link]))
+            filters = json.loads(request.call_args.kwargs["data"])["dimensionFilter"]["andGroup"]["expressions"]
+            self.assertEqual(filters[1]["filter"]["stringFilter"]["value"], self.link.url_path)
+        rows = [{"hostName": "example.org", "pagePath": path, "eventName": "page_view",
+                 "date": str(self.day), "visitor": str(n)}
+                for n,path in enumerate(["/stream/song", "/listen/private-song", self.link.url_path])]
+        facts = m.normalize(self.account, self.day, self.day, rows, [self.link])
+        self.assertEqual(next(iter(facts.values()))["viewers"], 1)
+        self.assertEqual(m.store(self.account, self.day, self.day, facts), 1)
+        self.link.url_path = "/listen/updated"
+        self.link.save()
+        with self.assertRaises(ValueError):
+            m.store(self.account, self.day, self.day, facts)
+        report = release_report(self.user, self.artist, self.release.pk)
+        self.assertEqual(report["conversions"][0]["path"], "/listen/private-song/")
+        self.assertEqual(report["fanlinks"][0]["url"], "https://example.org/listen/updated")
+        response = self.client.get(reverse("portal:release-report", args=[self.artist.pk, self.release.pk]))
+        self.assertContains(response, "Reported path /listen/private-song/")
+        self.assertContains(response, "https://example.org/listen/updated")
+
     def test_paginated_fixed_origin_and_estimate(self):
         with self.assertRaises(ValueError):
             list(m.live_rows(self.account,self.day,self.day,[self.link]))

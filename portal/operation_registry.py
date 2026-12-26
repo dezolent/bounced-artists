@@ -115,7 +115,7 @@ DISPLAY = {
     'publishing.website': ('created_at', 'updated_at', 'revision', 'archived_at', 'organization', 'artist', 'domain', 'repository', 'hosting_provider', 'locale'),
     'publishing.page': ('created_at', 'updated_at', 'revision', 'archived_at', 'website', 'path', 'page_type', 'title', 'publication_status'),
     'publishing.seorecord': ('created_at', 'updated_at', 'revision', 'archived_at', 'page', 'title', 'description', 'canonical_url', 'og_asset', 'robots'),
-    'publishing.fanlinkpage': ('created_at', 'updated_at', 'revision', 'archived_at', 'website', 'recording', 'release', 'slug', 'title', 'status'),
+    'publishing.fanlinkpage': ('created_at', 'updated_at', 'revision', 'archived_at', 'website', 'recording', 'release', 'slug', 'url_path', 'title', 'status'),
     'publishing.fanlinkdestination': ('created_at', 'updated_at', 'fanlink_page', 'platform_object', 'label', 'sort_order', 'enabled'),
     'publishing.publicationoutbox': ('created_at', 'updated_at', 'website', 'content_version', 'status', 'attempts', 'next_attempt_at'),
     'publishing.websitepublication': ('created_at', 'updated_at', 'website', 'content_version', 'snapshot_asset', 'status', 'published_at'),
@@ -245,7 +245,7 @@ EDIT = {
     'publishing.website':('organization','artist','domain','repository','hosting_provider','locale'),
     'publishing.page':('website','path','page_type','title'),
     'publishing.seorecord':('page','title','description','canonical_url','og_asset','robots'),
-    'publishing.fanlinkpage':('website','recording','release','slug','title','status'),
+    'publishing.fanlinkpage':('website','recording','release','slug','url_path','title','status'),
     'publishing.fanlinkdestination':('fanlink_page','platform_object','label','sort_order','enabled'),
     'analytics.metricdefinition':('service','code','unit','aggregation_rule','period_type','definition_version'),
 }

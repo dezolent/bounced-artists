@@ -12,6 +12,13 @@ def stamp(obj):
     return signing.dumps([obj._meta.label_lower, str(obj.pk), str(obj.updated_at), getattr(obj, 'revision', None)], salt='portal-edit')
 
 
+def configure_fanlink_form(form, instance):
+    form.fields["slug"].label = "Catalog slug"
+    form.fields["slug"].help_text = "This is the catalog identifier. Keep it when changing a website address."
+    if instance and instance.website_id:
+        form.fields["url_path"].widget.attrs["placeholder"] = instance.resolved_path
+
+
 def make_form(kind, user, artist, *, data=None, files=None, instance=None,read_only=False):
     spec = resource(kind)
     extras = {'version': forms.CharField(widget=forms.HiddenInput, required=False)}
@@ -51,6 +58,8 @@ def make_form(kind, user, artist, *, data=None, files=None, instance=None,read_o
     if instance and kind == 'pages':
         initial['editorial_text'] = instance.content_json.get('editorial', {}).get('text', '')
     form = ScopedForm(data=data, files=files, instance=obj, initial=initial)
+    if kind == 'fanlinks':
+        configure_fanlink_form(form, instance)
     for field in form.fields.values():
         if isinstance(field, forms.ModelChoiceField):
             # Editing an association does not edit the referenced group/party.

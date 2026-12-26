@@ -5,6 +5,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from .access import artist_for, require_editor
 from .catalog_editor import CatalogEditor
+from .fanlink_sites import discovery_site
 from .querysets import scoped
 from .services import StaleEdit
 
@@ -29,6 +30,6 @@ def edit_catalog(request,artist_id,kind,object_id=None):
             editor.form.add_error(None,error.messages if isinstance(error,ValidationError) else 'File storage is unavailable. Please select your uploads again and retry.')
             status = 409 if isinstance(error,StaleEdit) else 400
     back_url = reverse('portal:recording' if kind == 'recordings' else 'portal:release',args=[artist.pk,instance.pk]) if instance else reverse('portal:catalog',args=[artist.pk])+('?kind=releases' if kind == 'releases' else '')
-    return render(request,'portal/catalog_form.html',context(request,artist,editor=editor,form=editor.form,
+    return render(request,'portal/catalog_form.html',context(request,artist,editor=editor,form=editor.form,site=discovery_site(artist),
                   title=f'{"Edit" if instance else "Add"} {"song" if kind == "recordings" else "release"}',
                   back_url=back_url,delete_url=reverse('portal:delete',args=[artist.pk,kind,instance.pk]) if instance else ''),status=status)

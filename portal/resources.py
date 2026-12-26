@@ -52,7 +52,7 @@ RESOURCES = {
     'release-assets': Resource(c.ReleaseAsset, ('release','asset','purpose','is_primary'), 'Release artwork & files', parent='release'),
     'recording-links': Resource(c.RecordingPlatformMatch, ('recording','relationship_type'), 'Song destinations', parent='recording'),
     'release-links': Resource(c.ReleasePlatformMatch, ('release',), 'Release destinations', parent='release'),
-    'fanlinks': Resource(p.FanlinkPage, ('website','recording','release','slug','title'), 'Fanlinks'),
+    'fanlinks': Resource(p.FanlinkPage, ('website','recording','release','slug','title','url_path'), 'Fanlinks'),
     'destinations': Resource(p.FanlinkDestination, ('fanlink_page','platform_object','label','sort_order','enabled'), 'Fanlink destinations', parent='fanlink_page'),
     'pages': Resource(p.Page, ('website','path','page_type','title'), 'Pages'),
     'seo': Resource(p.SEORecord, ('page','title','description','canonical_url','og_asset','robots'), 'SEO', parent='page'),

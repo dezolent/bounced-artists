@@ -1,0 +1,5 @@
+<div class="fanlink-picker" data-fanlink-picker>
+  <button type="button" class="button button-secondary button-small" data-site="{{ site.pk }}" data-paths-url="{% url 'portal:fanlink-paths' artist.pk %}">Load paths from {{ site.domain }}</button>
+  <select hidden aria-label="Choose a website path"></select>
+  <span role="status" class="help-text"></span>
+</div>

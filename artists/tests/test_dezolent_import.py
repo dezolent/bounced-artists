@@ -71,6 +71,17 @@ class DezolentImportTests(TestCase):
 
         website = Website.objects.get(domain="dezolent.com")
         ids = website.theme_config["dezolent_import"]["entity_ids"]
+        expected = {ids[f"fanlink:{row['key']}"]: row["path"] for row in bundle.rows["pages"]
+                    if "fanlink" in row["page_type"]}
+        imported = list(FanlinkPage.objects.filter(website=website).select_related("website"))
+        self.assertEqual({str(link.pk): link.url_path for link in imported}, expected)
+        # Simulate the original schema's empty overrides after the additive migration.
+        for link in imported:
+            link.url_path = ""
+            self.assertEqual(link.resolved_path, expected[str(link.pk)])
+        imported[0].url_path = "/listen/editorial"
+        imported[0].save()
+
         gone = Recording.objects.get(pk=ids["recording:song:gone"])
         chasing = Recording.objects.get(pk=ids["recording:song:chasing-ghosts-remix"])
         self.assertNotEqual(gone.pk, chasing.pk)

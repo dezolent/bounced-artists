@@ -23,7 +23,7 @@ from catalog import models as c
 from rights import models as r
 from .access import grant_created, require_editor
 from .asset_display import TEXT_LIMIT, text_preview
-from .forms import make_form, stamp
+from .forms import configure_fanlink_form, make_form, stamp
 from .media import prepare_upload
 from .presentation import entity_label, prepare_queryset
 from .querysets import choices, scoped
@@ -141,6 +141,8 @@ class Section:
                         field.label_from_instance = entity_label
                     if name == 'join_phrase':
                         field.strip = False
+                if section.kind == 'fanlinks':
+                    configure_fanlink_form(self, obj)
                 if self.read_only:
                     for field in self.fields.values():
                         field.disabled = True

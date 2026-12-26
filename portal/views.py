@@ -21,6 +21,7 @@ from catalog.brand_library import brand_logo,library_rows,LIBRARY_CATEGORIES
 from .asset_display import asset_icon,text_preview
 from .access import artist_for, can_edit, require_editor
 from .forms import make_form, stamp
+from .fanlink_sites import discovery_site, STREAM_PATH
 from .models import LoginThrottle, EditorialChange, CatalogReviewRequest
 from .querysets import scoped, active_rows
 from .resources import resource, RESOURCES
@@ -256,14 +257,16 @@ def resource_list(request,artist_id,kind):
     if kind=='assets':
         return asset_list(request,artist)
     objects=prepare_queryset(scoped(request.user,artist,kind),kind).order_by('-updated_at','pk')
-    query=request.GET.get('q','')[:200]
+    query=request.GET.get('q','')[:768 if kind == 'fanlinks' else 200]
     objects=search_queryset(objects,kind,query)
     page=Paginator(objects,30).get_page(request.GET.get('page'))
     rows=[]
     for obj in page:
         detail_url=reverse('portal:recording' if kind=='recordings' else 'portal:release',args=[artist.pk,obj.pk]) if kind in {'recordings','releases'} else reverse('portal:detail',args=[artist.pk,kind,obj.pk])
-        rows.append({**present(obj,kind),'detail_url':detail_url,'cover_url':''})
-    return render(request,'portal/resource_list.html',context(request,artist,title=spec.title,resource_name=kind,rows=rows,page_obj=page,query=query,create_url=reverse('portal:create',args=[artist.pk,kind]) if kind != 'artists' else ''))
+        rows.append({**present(obj,kind),'detail_url':detail_url,'cover_url':'',
+                     'website_url':obj.website_url if kind == 'fanlinks' else ''})
+    site = discovery_site(artist) if kind == 'fanlinks' and can_edit(request.user, artist) else None
+    return render(request,'portal/resource_list.html',context(request,artist,title=spec.title,resource_name=kind,site=site,rows=rows,page_obj=page,query=query,create_url=reverse('portal:create',args=[artist.pk,kind]) if kind != 'artists' else ''))
 
 
 def asset_list(request,artist):
@@ -341,6 +344,13 @@ def edit_resource(request,artist_id,kind,object_id=None):
         raise Http404
     back_url=reverse('portal:resources',args=[artist.pk,kind])
     form=make_form(kind,request.user,artist,instance=instance)
+    site = discovery_site(artist) if kind == 'fanlinks' else None
+    if site and request.method == 'GET':
+        path = request.GET.get('url_path', '')
+        if STREAM_PATH.fullmatch(path) and (not instance or instance.website_id == site.pk):
+            form.initial.update(website=site.pk, url_path=path)
+            if not instance:
+                form.initial['slug'] = path.rstrip('/').rsplit('/', 1)[-1]
     status=200
     if request.method=='POST':
         try:
@@ -353,7 +363,7 @@ def edit_resource(request,artist_id,kind,object_id=None):
             form.is_valid()
             form.add_error(None,error.messages if isinstance(error,ValidationError) else 'File storage is unavailable. Please try again later.')
             status=409 if isinstance(error,StaleEdit) else 400
-    return render(request,'portal/form.html',context(request,artist,form=form,title=f'{"Edit" if instance else "Add"} {spec.title.lower()}',back_url=back_url,delete_url=reverse('portal:delete',args=[artist.pk,kind,instance.pk]) if instance else ''),status=status)
+    return render(request,'portal/form.html',context(request,artist,form=form,site=site,title=f'{"Edit" if instance else "Add"} {spec.title.lower()}',back_url=back_url,delete_url=reverse('portal:delete',args=[artist.pk,kind,instance.pk]) if instance else ''),status=status)
 
 
 @login_required
@@ -371,7 +381,7 @@ def resource_detail(request,artist_id,kind,object_id):
             except ValidationError:
                 url=''
             destinations.append({'label':row.label or row.platform_object.service.name,'service':row.platform_object.service.name,'logo_url':brand_logo(row.platform_object.service.slug),'url':url,'enabled':row.enabled})
-        return render(request,'portal/fanlink_detail.html',context(request,artist,fanlink=obj,destinations=destinations,can_edit=can_edit(request.user,artist)))
+        return render(request,'portal/fanlink_detail.html',context(request,artist,resource_name='fanlinks',fanlink=obj,destinations=destinations,can_edit=can_edit(request.user,artist) and scoped(request.user,artist,'fanlinks',write=True).filter(pk=obj.pk).exists()))
     form=make_form(kind,request.user,artist,instance=obj,read_only=True)
     for field in form.fields.values():
         field.disabled=True
