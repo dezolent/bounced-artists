@@ -50,7 +50,11 @@ The limit is 32 MiB and 93 days. Synthetic examples are in analytics/tests.py.
   hostName, pagePath, eventName, from, through and totalUsers. Never mix modes
   or submit names, email addresses, tokens or raw identifiers. Visitor keys are
   used in memory only. The denominator counts distinct page_view visitors on
-  the exact approved host and /stream/{slug}. The numerator intersects them
+  the exact approved host and [fanlink URL path](operations.md#website-fanlinks),
+  including any trailing slash. Both the live filter and offline importer use
+  this address. New evidence records the path observed at import. Older reports
+  used `/stream/{catalog-slug}`. A later edit leaves historical evidence intact.
+  The numerator intersects those visitors
   with distinct streaming_service_click users on that page in that same window.
   A zero or absent denominator is unavailable. Event totals are explicitly
   estimated. Never sum daily unique counts for a period. Supply a dedicated

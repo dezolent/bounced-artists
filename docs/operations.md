@@ -82,6 +82,36 @@ active status and Artist/Staff/Administrator privileges; **Reset password** vali
 and hashes a replacement without sending email. Final-administrator and self-demotion
 guards prevent lockout. Ordinary staff and artist owners cannot manage accounts.
 
+### Website fanlinks
+
+For the web release containing `publishing.0005_fanlink_url_path`, verify a
+completed database backup and use the existing web pre-deploy command
+`sh scripts/predeploy.sh`. Confirm the migration is marked applied with
+`python manage.py showmigrations publishing` before updating reporting workers.
+This adds an optional path and a uniqueness check for active, explicit paths.
+No new settings, extra cron job, re-import or mass edit are needed.
+
+1. Open the artist's **Fanlinks** list. Click a website address to open the
+   public page. Click the title to review the fanlink and its destinations.
+2. An owner, editor or staff member can use **Pull from website** for a configured
+   customer site. The portal requests the official HTTPS `/sitemap.xml` once
+   and compares song and album paths against the fanlinks they can edit.
+   This preview makes no catalog changes. A missing entry can still be live.
+3. For a missing address, select a replacement and click **Review**. For an
+   available path, click **Use path**, choose one existing recording or release,
+   and confirm the title. Check the target before saving. The sitemap supplies
+   page addresses only. It never overwrites platform destinations or grants.
+4. On a fanlink, song or release form, use **Load paths from dezolent.com** or
+   type the **URL path** manually. Include the leading slash and any trailing
+   slash used by the site. Omit the domain, tracking parameters and fragment.
+   Keep the catalog slug unchanged when correcting a URL. Save to apply the
+   path to the workspace and future [private reports](private-reporting.md).
+
+Dezolent's imported `track-do-u-feel-it` resolves to `/stream/do-u-feel-it`.
+Album identifiers such as `album-desolation-ep` resolve to
+`/stream/albums/desolation-ep`. An explicit path takes precedence. Clearing
+it restores the automatic address. This workflow does not edit the website.
+
 ### Save, publish and optional review
 
 Artists save catalog changes privately, then open **Publish updates** from the
