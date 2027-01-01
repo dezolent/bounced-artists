@@ -147,12 +147,30 @@ def original():
                        {"action":"resume_instagram","version":version}).status_code==302
     assert health("preflight",False)["unsafe"][0]["reason"]=="finish_reviewed_cron"
     assert trial.get().cursor_json["continuation"]["checksum"]==before
-    if run_due()["succeeded"]!=1:
-        print("STATUS resume",runs.latest("created_at").error_summary,flush=True)
-        raise AssertionError("original resume failed")
-    assert done.get().counts_json["bundled_resume"]
-    assert health("preflight",False)["unsafe"][0]["reason"]=="same_day_conflict"
-    with patch("django.utils.timezone.now", return_value=timezone.now()+timedelta(days=1)):
+    from django.test.utils import override_settings, setup_test_environment
+    setup_test_environment()
+    expired = timezone.now()+timedelta(days=8)
+    with patch("django.utils.timezone.now", return_value=expired):
+        assert health("preflight",False)["unsafe"][0]["reason"]=="expired_instagram"
+        assert run_due()["requests"]==0 and not done.exists()
+        # The collector image intentionally omits the web static asset manifest.
+        with override_settings(STORAGES={**settings.STORAGES, "staticfiles":{
+                "BACKEND":"django.contrib.staticfiles.storage.StaticFilesStorage"}}):
+            page = client.get(reverse("portal:collection-operations"), {"provider":"instagram"})
+        row = next(r for r in page.context["page_obj"] if r["job"]==job.pk)
+        assert row["expired_recovery"]=="review_required"
+        assert client.post(reverse("portal:collection-action",args=[job.pk]),
+            {"action":"recover_expired_instagram","review":row["review_version"],"version":row["version"]}).status_code==302
+        assert trial.get().cursor_json["continuation"]["checksum"]==before
+        if run_due()["succeeded"]!=1:
+            print("STATUS resume",runs.latest("created_at").error_summary,flush=True)
+            raise AssertionError("expired original resume failed")
+        counts = done.get().counts_json
+        assert counts["bundled_resume"] and counts["expired_review_id"]
+        assert counts["window"]==job.cursor_json["continuation"]["window"]
+        print("PASS expired Instagram staff approval and bundled cron",flush=True)
+        assert health("preflight",False)["unsafe"][0]["reason"]=="same_day_conflict"
+    with patch("django.utils.timezone.now", return_value=expired+timedelta(days=1)):
         health("preflight")
 
 

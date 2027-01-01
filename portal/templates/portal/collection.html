@@ -17,7 +17,12 @@
 <p>Elapsed {{ row.elapsed|default_if_none:"—" }} s · Fetch {{ row.fetch|default_if_none:"—" }} s · Retry waits {{ row.wait|default_if_none:"—" }} s · Persistence {{ row.persistence|default_if_none:"—" }} s</p>
 {% if row.cause %}<p role="alert">{{ row.cause }} · {{ row.errors|join:", " }}</p>{% endif %}
 {% if row.can_manage %}
-{% if row.can_resume_instagram %}<p>This batch has saved progress on the original bundled Instagram scraper. Resume it there on the next scheduled run. After completion, new work uses the configured service on the next UTC date.</p>
+{% if row.expired_recovery %}<p>Instagram checkpoint from {{ row.checkpoint_window }} UTC has expired.
+{% if row.recovery_run_id %}Verified bundled run <code>{{ row.recovery_run_id }}</code> · {{ row.recovery_error }} · {{ row.saved_pending_items }} pending items · {{ row.saved_pending_branches }} unfinished lists.<br>{% endif %}
+{% if row.expired_recovery == "approved" %}Approved for one attempt on the original bundled scraper within 48 hours. The next eligible cron run will resume saved progress.
+{% elif row.expired_recovery == "review_required" %}Approval allows one scheduled attempt within 48 hours on the original bundled scraper. Completed pages stay saved. New work waits until the UTC day after completion.
+{% else %}Recovery is on hold. Check {{ row.recovery_hold }} before proceeding.{% endif %}</p>
+{% elif row.can_resume_instagram %}<p>This batch has saved progress on the original bundled Instagram scraper. Resume it there on the next scheduled run. After completion, new work uses the configured service on the next UTC date.</p>
 {% elif row.needs_instagram_review %}<p>Recovery is on hold. Check the saved profile, checkpoint date, provider pause and cooldown before retrying.</p>
 {% elif row.bundled_resume %}<p>Recovery on the original bundled Instagram scraper is pending. Saved progress is retained.</p>{% endif %}
 <details><summary>Job {{ row.job }} · Recent runs</summary>
@@ -31,7 +36,10 @@
 <input type="hidden" name="version" value="{{ row.version }}">
 {% if row.paused %}<button class="button button-secondary" name="action" value="resume">Resume</button>{% else %}
 <button class="button button-secondary" name="action" value="pause">Pause</button>
-{% if row.can_resume_instagram %}<button class="button button-secondary" name="action" value="resume_instagram">Resume on original Instagram scraper</button>
+{% if row.expired_recovery %}
+{% if row.review_version %}<input type="hidden" name="review" value="{{ row.review_version }}">
+<button class="button button-secondary" name="action" value="recover_expired_instagram">Approve expired Instagram recovery</button>{% endif %}
+{% elif row.can_resume_instagram %}<button class="button button-secondary" name="action" value="resume_instagram">Resume on original Instagram scraper</button>
 {% elif row.failed and not row.active and not row.provider_paused and not row.bundled_resume and not row.needs_instagram_review %}<button class="button button-secondary" name="action" value="retry">Retry failed batch</button><span>Next eligible {{ row.dispatch }}</span>{% endif %}{% endif %}
 <button class="button button-secondary" name="action" value="rebuild">Rebuild snapshot</button>
 <label>History days <input type="number" name="days" value="7" min="1" max="31"></label>

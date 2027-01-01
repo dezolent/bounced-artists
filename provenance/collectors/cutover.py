@@ -34,6 +34,13 @@ def inspect_switch(job, backend, now=None):
 
 
 def instagram_resume_target(job, now, *, link=None):
+    target, window = original_instagram(job, now, link=link)
+    if not now.date() - timedelta(days=6) <= window <= now.date():
+        raise CollectionError("unsafe_backend_switch")
+    return target
+
+
+def original_instagram(job, now, *, link=None):
     """Validate the original receipt, sealed cursor and current ownership before resuming."""
     from .runner import job_profile, profile_fingerprint
 
@@ -43,7 +50,7 @@ def instagram_resume_target(job, now, *, link=None):
     pending = job.cursor_json.get("continuation")
     window = validate_state(pending)
     link = link or job_profile(job)
-    if (not link or not now.date() - timedelta(days=6) <= window <= now.date()
+    if (not link
             or pending.get("owner") != f"{conn.organization_id}:{conn.artist_id}:{conn.service_id}"):
         raise CollectionError("unsafe_backend_switch")
     target = bundled_instagram()
@@ -53,7 +60,7 @@ def instagram_resume_target(job, now, *, link=None):
             job.cursor_json.get("resume_bundled_instagram", identity) != identity or
             not inspect_switch(job, target, now)["safe"]):
         raise CollectionError("unsafe_backend_switch")
-    return target
+    return target, window
 
 
 def requires_instagram_review(job, run):
@@ -140,6 +147,15 @@ def queue_review(job, now, link, *, details=None):
         if result and details is not None:
             for key in ("open_checkpoint", "checkpoint_conflict", "same_day_conflict"):
                 details[key] = result[key]
+        if platform == "instagram":
+            from .instagram_recovery import expired_window
+            window = expired_window(job, now)
+            if window:
+                if details is not None:
+                    details["checkpoint_window"] = window
+                return "expired_instagram", None
+        if "expired_instagram_review" in cursor:
+            return "invalid_checkpoint", None
         if "resume_bundled_instagram" in cursor:
             return "finish_reviewed_cron", None
         if cursor.get("blocked"):

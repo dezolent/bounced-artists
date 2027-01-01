@@ -93,6 +93,7 @@ def sample():
 
 
 ACTIONS = {
+    "expired_instagram":"Review the expired checkpoint in Collection health and finish recovery under cron.",
     "finish_reviewed_cron":"Finish the approved original Instagram recovery under finite cron.",
     "blocked":"Review the failed receipt in Collection health before retrying on the original backend.",
     "checkpoint_conflict":"Finish on the original authorized origin and revision before switching.",

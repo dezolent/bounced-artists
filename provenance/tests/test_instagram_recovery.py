@@ -5,6 +5,7 @@ from io import StringIO
 import json
 import os
 from unittest.mock import patch
+from urllib.parse import parse_qsl
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command, CommandError
@@ -23,7 +24,7 @@ from provenance.models import AuditEvent, CollectionBudget, SourceRecord, SyncJo
 from scripts.self_hosted_sync import RuntimeFailure
 
 
-class InstagramRecoveryTests(TestCase):
+class InstagramFixture:
     def setUp(self):
         self.original = bundled_instagram()
         self.now = timezone.now().replace(hour=9, minute=0, second=0, microsecond=0)
@@ -64,7 +65,8 @@ class InstagramRecoveryTests(TestCase):
                 raise CollectionError("provider_upstream_error")
             return {"posts":[{"id":"9","code":"p9"}]}
         if path == "/posts/details":
-            return {"id":"9","code":"p9","stats":{"like_count":5}}
+            code = params.get("post","p9")
+            return {"id":code.removeprefix("p"),"code":code,"stats":{"like_count":5}}
         if path == "/users/reels":
             return {"reels":[]}
         raise AssertionError(path)
@@ -89,10 +91,12 @@ class InstagramRecoveryTests(TestCase):
         data = {"platform":"instagram", "revision":self.original.revision, "build":"c"*40, "contract":"1"}
         reply = {"X-Bounced-"+k:v for k,v in data.items()}
         reply["X-Request-ID"] = headers["X-Request-ID"]
-        path = target.partition("?")[0]
-        body = dict(data, status="ok") if path == "/ready" else self.fetch(path)
+        path, _, query = target.partition("?")
+        body = dict(data, status="ok") if path == "/ready" else self.fetch(path, **dict(parse_qsl(query)))
         return 200, reply, json.dumps(body).encode()
 
+
+class InstagramRecoveryTests(InstagramFixture, TestCase):
     def test_three_blocked_jobs_recover_independently_then_use_remote_next_day(self):
         out = StringIO()
         with self.assertRaises(CommandError):

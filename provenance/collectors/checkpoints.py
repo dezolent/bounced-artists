@@ -111,7 +111,7 @@ def recent_order(items, pending, window):
 
 
 class Progress:
-    def __init__(self, job, fingerprint, now, *, force=False, queued=False):
+    def __init__(self, job, fingerprint, now, *, force=False, queued=False, reviewed_checksum=None):
         self.job = job
         self.fingerprint = fingerprint
         self.self_hosted = scraper_mode() == "self_hosted"
@@ -130,12 +130,17 @@ class Progress:
                 self.invalid = True
             else:
                 if (prior["identity"] == self.bound and prior.get("owner", self.owner) == self.owner
-                        and now.date()-timedelta(days=6) <= window <= now.date()):
+                        and (now.date()-timedelta(days=6) <= window <= now.date()
+                             or (reviewed_checksum and not queued and conn.service.slug == "instagram"
+                                 and window < now.date() and prior.get("owner") == self.owner
+                                 and reviewed_checksum == prior.get("checksum")))):
                     self.state = prior
                     if "owner" not in prior:
                         prior["legacy_receipts"] = True
                     if prior.get("legacy_receipts") is True:
                         self.legacy_window = prior["window"]
+        if reviewed_checksum and self.state is not job.cursor_json.get("continuation"):
+            self.invalid = True  # A reviewed attempt can never start a fresh window.
         self.start = self.state["processed"]
         self.page_to_save = None
         self.page_key = None

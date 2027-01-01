@@ -4,6 +4,40 @@ See [dashboard and queue rollout](dashboard-rollout.md), [local performance](das
 and [private reporting](private-reporting.md) for the opt-in working tree changes.
 Earlier dated deployment evidence does not establish their production status.
 
+## Phase 3B.1 local verification against `333302a`
+
+The [expired Instagram recovery runbook](scraper-services.md#phase-3b1-expired-instagram-checkpoints)
+covers a separate signed per-job approval, a single bounded cron attempt
+within 48 hours, and the conditions for returning to remote collection.
+No schema change or provider image change is required for this patch.
+
+Local `make verify` passed 787 tests in 157.729 s with no migration drift
+and 86 documented models. After adding the older receipt details to the
+staff view, all 17 Instagram recovery tests passed in 17.433 s. Reproduce
+the focused checks with the local test settings and loopback PostgreSQL.
+
+```sh
+DJANGO_SETTINGS_MODULE=config.settings.test .venv/bin/python manage.py test provenance.tests.test_expired_instagram provenance.tests.test_instagram_recovery
+```
+
+Synthetic cases included two blocked posts jobs and one prior approval
+followed by zero-request configuration failures. All three resumed the
+original window independently, skipped finished Reels, retained earlier
+evidence, metric revisions and audit events, and used remote Instagram on
+the simulated following UTC day. A partial attempt saved one pending post
+and fetched only that detail on the next approved attempt. Tests rejected
+changed evidence, stale approvals, invalid credentials, provider changes,
+queue dispatch and forced collection. No production checkpoint, credential,
+upstream response or backup was inspected or changed in this verification.
+
+The mixed [offline Docker rehearsal](queue-cutover.md) exercised expiry
+after an earlier approval, a second signed review and the actual supervised
+bundled process with synthetic replies. In the independent queue workload,
+17 logical jobs finished in 19 attempts in 129.67 seconds from canary to
+healthy. The other five providers completed 14 jobs during an Instagram
+outage. Same-day rollback made zero additional requests. Evidence (87),
+observations (34), backend coverage and dashboard scopes (4) matched cron.
+
 ## Phase 3B local verification against `297b6b8`
 
 The [queue rollout and rollback instructions](queue-cutover.md) cover the

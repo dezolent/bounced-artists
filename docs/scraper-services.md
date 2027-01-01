@@ -300,8 +300,10 @@ An authenticated `/ready` response can succeed while the coordinator returns
 source revisions. Midnight UTC ends the previous day's evidence window. A
 saved continuation and an operator block both survive midnight.
 
-For an Instagram posts outage that began on the bundled scraper, use the
-following procedure after release approval.
+For a checkpoint older than the current and six preceding UTC dates, use
+[Phase 3B.1](#phase-3b1-expired-instagram-checkpoints) below. For a recent
+Instagram posts outage that began on the bundled scraper, use the following
+procedure after release approval.
 
 1. Deploy the reviewed web, daily and Instagram code together at idle. Keep
    the daily service on `deploy/scrapers/Dockerfile`, the normal supervisor
@@ -340,6 +342,118 @@ checkpoint within the current or six preceding UTC dates. It refuses changed
 ownership, a different source revision, conflicting same-day evidence and
 ambiguous prior receipts. Resolve the underlying outage if the reader still
 fails. The application cannot infer that a missing feed is empty.
+
+## Phase 3B.1 expired Instagram checkpoints
+
+This covers both jobs still blocked after a posts outage and jobs already
+marked for bundled recovery when their original UTC window expired. A
+previous approval alone cannot authorize an expired attempt. The original
+seven-date rule stays in place for ordinary resumes. Advancing the calendar
+does not make the old window eligible again.
+
+### Railway release order
+
+1. In **Bounced Artists → production** inspect the existing daily service first.
+   Record its deployment revision, cron, start command, provider selection,
+   job pauses and latest outcomes. Confirm the last invocation has exited.
+   Keep Beat and queue workers stopped. If queue processing is already active,
+   follow [drain and rollback](queue-cutover.md) first. Check the backup is
+   restorable and set aside a maintenance window away from 09:00 UTC. Keep
+   automatic deployments off during the release. Exclude unrelated staged
+   changes. Only use a reviewed revision available to Railway.
+2. Deploy **bounced-artists-web** from that revision with root `/`,
+   `RAILWAY_DOCKERFILE_PATH=/Dockerfile`, `ARTIST_SYNC_MODE=cron`,
+   [pre-deploy command](https://docs.railway.com/deployments/pre-deploy-command)
+   `sh scripts/predeploy.sh`, start `sh scripts/start.sh`, and health check
+   `/ready/`. This release adds no migration. The standard pre-deploy still
+   checks deployment settings, applies any outstanding migrations and runs
+   existing seeds and link verification. Check `python manage.py showmigrations provenance`
+   for applied `0007_queue_ownership_and_health`. Verify staff login and saved
+   dashboards. Wait to approve any job until daily runs the same revision.
+3. Deploy **bounced-artists-daily-sync** from the same revision, root `/`,
+   `RAILWAY_DOCKERFILE_PATH=/deploy/scrapers/Dockerfile`, one replica, restart
+   Never, no health check or pre-deploy, start `python scripts/self_hosted_sync.py`,
+   [cron](https://docs.railway.com/cron-jobs) `0 9 * * *` UTC. Keep PostgreSQL
+   references, existing quotas and other providers intact. The bundled image
+   is required even while Instagram is selected remotely. Verify the following
+   existing daily variables for the Instagram-only remote topology.
+
+   ```text
+   ARTIST_SYNC_MODE=cron
+   ARTIST_SCRAPER_MODE=self_hosted
+   ARTIST_REMOTE_SCRAPERS=instagram
+   ARTIST_SCRAPER_INSTAGRAM_URL=http://${{scraper-instagram.RAILWAY_PRIVATE_DOMAIN}}:${{scraper-instagram.PORT}}
+   ARTIST_SCRAPER_INSTAGRAM_REVISION=55c98ff55b1ab671ef95c77aa1cbfa50494b74ed
+   ARTIST_SCRAPER_INSTAGRAM_TOKEN=${{scraper-instagram.SCRAPER_TOKEN}}
+   ```
+
+   Keep `ARTIST_HOSTED_FALLBACK` unset. The revision above is the provider
+   source pin in `deploy/scrapers/sources.json`. Leave **scraper-instagram**
+   private on port 8080 and unchanged if it already matches. Preserve its
+   [variable reference](https://docs.railway.com/variables/reference) without
+   opening the token. No new variables, scraper deployment, Redis, worker,
+   volume or public networking are required for this recovery.
+
+### Per-job review and verification
+
+1. From an authorized private daily environment at idle run the read-only
+   checks below. The first uses the daily configuration. Neither contacts
+   Instagram. If no console is available, use the staff view to inspect the
+   checkpoint and wait for an authorized check before cutover. Keep the
+   normal scheduled command intact.
+
+   ```sh
+   python manage.py check_scraper_backends --provider instagram --preflight --json
+   python manage.py queue_health --preflight --json
+   ```
+
+   An incompatible remote origin should still produce `unsafe_switch` and
+   nonzero exit. Queue inventory should report `expired_instagram` for these
+   jobs. Compare each full job ID, artist and `checkpoint_window` against the
+   incident. Confirm the original bundled receipt and posts outage. Only
+   zero-request configuration failures without evidence can be skipped
+   when tracing the binding. A missing or ambiguous receipt, mixed origins,
+   a changed profile or revision, a broken seal, missing page evidence, a
+   claim, pause or cooldown requires investigation. Check `recovery_hold`.
+2. In **Staff → Operations → Collection health → scraper-instagram → View
+   artist jobs**, compare the verified bundled run ID, error, pending items
+   and unfinished lists with the preflight. This evidence remains visible
+   even after the run leaves the seven-day **Recent runs** list. Check
+   `recovery_run_id` and `recovery_error` for the last matching attempt.
+   For each independently verified
+   `review_required` job choose **Approve expired Instagram recovery** once.
+   Include previously pending jobs only after review. A signed form lasts
+   30 minutes. Reload on a stale form. An approval schedules one eligible
+   cron attempt within 48 hours. It does not fetch data. Confirm
+   `expired_recovery=approved`, `bundled_resume_compatible=true` and
+   `eligible_for_cron=true` on daily when due. Remote `safe` can still be
+   false. Keep queue processing off.
+3. Let the scheduled daily invocation run. Check each `job_finished` for
+   the approved job ID, `expired_review_id`, original `window`,
+   `bundled_resume=true`, `topology=bundled`, outcome, and pending counts.
+   Match the review ID to the `collection.recover_expired_instagram` audit
+   event. The runner rechecks the approval and saved evidence before
+   collection, then verifies the upstream profile ID. It uses the existing
+   request, time and item budgets. Observation timestamps are actual
+   collection times. This does not backfill missing historical measurements.
+4. Success retires the continuation and both approval markers. Check the
+   strict `sync_finished` summary separately for unrelated failures. After
+   UTC rollover recheck both preflights at idle, then verify the next
+   scheduled Instagram receipts use the remote backend and dashboards
+   refresh. Resume [queue cutover](queue-cutover.md) only after all gates
+   pass. Same-day evidence can keep the remote switch blocked until then.
+
+**Failure and rollback.** Expired, failed or interrupted approvals cannot
+automatically start another attempt. Inspect saved progress and any
+`recovery_hold` before considering another staff approval. Partial work keeps
+its original window and replays verified pending items only. An expired
+provider pagination token is a separate error. Never redate a window,
+delete evidence, manually reset a cursor, force a run or change providers.
+If rollback is required, use the existing per-job Pause for affected enabled
+jobs, wait for writers to exit, then restore the previous compatible web and
+daily revisions and original schedule. Keep affected jobs paused until a
+recovery-aware release can review them. Preserve audit events and the
+database schema. Never resume an unrelated operator pause.
 
 ## Instagram triage
 

@@ -5,7 +5,8 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models import F
 from django.utils import timezone
 from artists.customer_workspaces import collection_artists
-from provenance.collectors.backends import SCRAPER_PLATFORMS, credential, scraper_backend, topology
+from provenance.collectors.instagram_recovery import review_expired
+from provenance.collectors.backends import SCRAPER_PLATFORMS, bundled_instagram, credential, scraper_backend, topology
 from provenance.collectors.cutover import inspect_switch, instagram_resume_target
 from provenance.collectors.http import Budget, CollectionError, safe_error_code
 from provenance.collectors.private import PrivateClient
@@ -27,8 +28,17 @@ def job_report(job, backend, platform, now, throttled):
     compatible = report["safe"]
     if platform == "instagram" and report["open_checkpoint"]:
         report["bundled_resume_requested"] = "resume_bundled_instagram" in cursor
+        review = review_expired(job, now)
+        if review:
+            report.update(review.report())
+            compatible = False
         try:
-            original = instagram_resume_target(job, now)
+            if review:
+                if review.status != "approved":
+                    raise CollectionError("unsafe_backend_switch")
+                if platform in topology()[0]:
+                    credential(platform)
+            original = bundled_instagram() if review else instagram_resume_target(job, now)
         except (CollectionError, ValueError, TypeError, AttributeError):
             report["bundled_resume_compatible"] = False
         else:

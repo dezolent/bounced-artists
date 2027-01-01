@@ -84,10 +84,17 @@ def status(artist, *, staff=False):
             data["claim"] = ("expired" if not job.lease_until or job.lease_until<=timezone.now()
                              else "running" if job.claimed_at else "pending") if job.lease_token else None
             data["bundled_resume"] = "resume_bundled_instagram" in job.cursor_json
-            if data["provider"] == "instagram" and data["blocked"] and job.job_type == "daily_public_platform":
-                from provenance.collectors.cutover import can_resume_instagram, requires_instagram_review
-                data["can_resume_instagram"] = can_resume_instagram(job, run, timezone.now())
-                data["needs_instagram_review"] = requires_instagram_review(job, run)
+            if data["provider"] == "instagram" and job.job_type == "daily_public_platform":
+                from provenance.collectors.instagram_recovery import review_expired
+                review = review_expired(job, timezone.now())
+                if review:
+                    data.update(review.report())
+                    if review.status == "review_required":
+                        data["review_key"] = review.key
+                elif data["blocked"]:
+                    from provenance.collectors.cutover import can_resume_instagram, requires_instagram_review
+                    data["can_resume_instagram"] = can_resume_instagram(job, run, timezone.now())
+                    data["needs_instagram_review"] = requires_instagram_review(job, run)
             data["provider_paused"] = job.cursor_json.get("provider_paused") is True
             data["dispatch"] = "queue dispatch" if counts.get("dispatch") == "queue" else "scheduled cron"
             data["revision"] = job.updated_at.isoformat()

@@ -19,7 +19,8 @@ from provenance.models import AuditEvent, EntityTarget, ReviewCandidate, ReviewI
 from provenance.validation import SECRET_KEYS
 from .checkpoints import CHECKPOINT_ERRORS, Continuation, Progress, content_hash, profile_scope
 from .http import Budget, CollectionError, ENDPOINT_NAMES, safe_error_code
-from .backends import scraper_backend, topology
+from .backends import bundled_instagram, credential, scraper_backend, topology
+from .instagram_recovery import review_expired
 from .cutover import instagram_resume_target, select_backend
 from .private import UNAVAILABLE
 from deploy.scrapers.contract import VERSION, category, utc
@@ -78,6 +79,8 @@ def run_social_media(jobs, run_job, *, rounds, slots, request_limit, total_budge
             remaining -= counts["requests"]
             if remaining <= 0 and run.status == "failed":
                 summary["job_request_limit_reached"] = True
+            if counts.get("expired_review_id"):
+                continue  # Never spend a second social round on a one-attempt approval.
             if not counts["advanced"] or remaining <= 0 or counts["outcome"] not in {"partial", "continuation"}:
                 continue
             causes = {code for errors in counts["endpoint_errors"].values() for code in errors}
@@ -371,7 +374,7 @@ def retry_snapshots(job, now, force, *, fingerprint=None):
     return cache
 
 
-def eligible_job(pk, *, force=False, inventory=False):
+def eligible_job(pk, *, force=False, inventory=False, review_blocked=False):
     from portal.querysets import active_rows
     from provenance.models import Connection
     jobs = active_rows(SyncJob.objects.filter(pk=pk, enabled=True, job_type=JOB_TYPE,
@@ -380,7 +383,8 @@ def eligible_job(pk, *, force=False, inventory=False):
     if not force and not inventory:
         jobs = jobs.filter(Q(next_run_at__isnull=True) | Q(next_run_at__lte=timezone.now()))
     job = jobs.select_related("connection__artist", "connection__service", "connection__organization").first()
-    if (not job or not isinstance(job.cursor_json, dict) or job.cursor_json.get("provider_paused") or (job.cursor_json.get("blocked") and not force)
+    if (not job or not isinstance(job.cursor_json, dict) or job.cursor_json.get("provider_paused")
+            or (job.cursor_json.get("blocked") and not (force or (inventory and review_blocked)))
             or enrichment_platform(job) not in STREAMING_SERVICES + SOCIAL_SERVICES
             or job.connection.artist.organization_id != job.connection.organization_id):
         return None
@@ -401,9 +405,9 @@ def write_guard(job, link):
         connection__organization_id=conn.organization_id, connection__artist_id=conn.artist_id,
         connection__service_id=conn.service_id, connection__status="active",
         connection__service__slug=conn.service.slug, **{"cursor_json__"+key:str(link.pk)}))
-    if job.lease_token:
+    if job.lease_token or "expired_instagram_review" in job.cursor_json:
         # QuerySet.update and provider-wide controls may bypass auto_now.
-        for flag in ("blocked","provider_paused","resume_bundled_instagram","enrichment"):
+        for flag in ("blocked","provider_paused","resume_bundled_instagram","expired_instagram_review","enrichment"):
             if flag in job.cursor_json:
                 guard = guard.filter(**{"cursor_json__"+flag:job.cursor_json[flag]})
             else:
@@ -474,7 +478,16 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         telemetry = {"task_id":budget.task_id, "queue":route(job), "dispatch":"queue",
             "queue_wait_seconds":round(max(0, (started-job.offered_at).total_seconds()), 3),
             "dispatch_lag_seconds":round(max(0, (job.offered_at-due_at(job, started)).total_seconds()), 3)}
-    remote, _ = topology()
+    remote, fallback = topology()
+    review = review_expired(job, started, link=link) if platform == "instagram" else None
+    reviewed_checksum = None
+    if review:
+        if queued or force or review.status != "approved" or platform in fallback:
+            return skip("expired_instagram")
+        reviewed_checksum = job.cursor_json["continuation"]["checksum"]
+        telemetry["expired_review_id"] = job.cursor_json["expired_instagram_review"]
+    elif "expired_instagram_review" in job.cursor_json:
+        return skip("invalid_review")
     layout = "remote" if platform in remote else "bundled"
     resume = "resume_bundled_instagram" in job.cursor_json
     try:
@@ -483,7 +496,9 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
                     os.environ.get("ARTIST_SCRAPER_CONTRACT") != VERSION):
                 raise CollectionError("unsafe_backend_switch")
             configured = scraper_backend(platform)
-            backend = instagram_resume_target(job, started, link=link)
+            if review and platform in remote:
+                credential(platform)
+            backend = bundled_instagram() if review else instagram_resume_target(job, started, link=link)
             if (configured.mode != "self_hosted" or configured.revision != backend.revision or
                     (platform not in remote and configured != backend)):
                 raise CollectionError("unsafe_backend_switch")
@@ -491,6 +506,8 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
         else:
             backend, may_fallback = select_backend(job, platform, started)
     except CollectionError as exc:
+        if review:
+            return skip(safe_error_code(exc))
         # Configuration failures are isolated. Never seal or mutate the cursor
         # under the wrong backend, even for a forced or queued attempt.
         code = safe_error_code(exc)
@@ -514,7 +531,10 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
     expected_revision = scraper_backend(platform).revision
     budget.hosted_fallback = platform in remote and backend.mode == "hosted"
     fingerprint = profile_fingerprint(platform, link.url, backend=backend)
-    checkpoint = Progress(job, fingerprint, started, force=force, queued=queued) if platform in SOCIAL_SERVICES else None
+    checkpoint = Progress(job, fingerprint, started, force=force, queued=queued,
+                          reviewed_checksum=reviewed_checksum) if platform in SOCIAL_SERVICES else None
+    if review:
+        telemetry.update(window=review.window, bundled_resume=True)
     if checkpoint:
         checkpoint.self_hosted = backend.mode == "self_hosted"
         job._legacy_window = checkpoint.legacy_window
@@ -667,6 +687,8 @@ def execute_job(job, *, summary, total_budget, job_request_limit=1000, job_time_
             options["seed_finished"] = seed_finished
         for row in stream:
             budget.check_time()
+            if review and row.endpoint == "user-profile" and row.external_id != review.locator:
+                raise CollectionError("profile_identity_mismatch")
             run._page = checkpoint if checkpoint and checkpoint.page_key == (row.endpoint, row.external_id) else None
             if run._page and checkpoint.replaying:
                 continue  # The verified page was already published, possibly on a prior UTC day.

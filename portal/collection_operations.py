@@ -1,4 +1,6 @@
 """Explicit, replay-resistant staff actions. No inline collection or reporting."""
+from uuid import uuid4
+
 from django.contrib import messages
 from django.core import signing
 from django.core.paginator import Paginator
@@ -17,6 +19,7 @@ from provenance.collectors.backends import SCRAPER_PLATFORMS
 from provenance.collectors.catalog_services import enrichment_platform
 from provenance.collectors.checkpoints import CHECKPOINT_ERRORS
 from provenance.collectors.cutover import can_resume_instagram, requires_instagram_review
+from provenance.collectors.instagram_recovery import expired_window, review_expired
 from provenance.collectors.runner import JOB_TYPE, job_profile
 from provenance.models import AuditEvent, CollectionBudget, QueueSignal, SyncJob, SyncRun
 from provenance.queue_monitor import read_signals
@@ -37,6 +40,9 @@ def index(request):
             row["artist"] = artist
             row["cooldown"] = cooldowns.get(row["provider"])
             row["version"] = signing.dumps([str(row["job"]),str(request.user.pk),row["revision"]],salt=SALT)
+            if row.get("review_key"):
+                row["review_version"] = signing.dumps(
+                    [str(row["job"]),str(request.user.pk),row.pop("review_key")],salt=SALT+".expired")
             rows.append(row)
     services = list(service_history(rows,timezone.now()))
     for service in services:
@@ -102,6 +108,7 @@ def action(request, job_id):
         return HttpResponse("Already submitted or changed. Reload collection health.",status=409)
     task = request.POST.get("action")
     changes = {"operation":task, "previously_enabled":job.enabled}
+    event_id = uuid4()
     fields = ["updated_at"]
     if task in {"pause","resume"}:
         if job.enabled == (task=="resume"):
@@ -119,7 +126,29 @@ def action(request, job_id):
                 return HttpResponse("Verify the active customer profile first.",status=409)
         job.enabled = task=="resume"
         fields.append("enabled")
+    elif task == "recover_expired_instagram":
+        try:
+            token = signing.loads(request.POST.get("review",""),salt=SALT+".expired",max_age=1800)
+        except signing.BadSignature:
+            return HttpResponse(status=409)
+        now = timezone.now()
+        review = review_expired(job, now)
+        if (not review or review.status != "review_required"
+                or token != [str(job.pk),str(request.user.pk),review.key]):
+            return HttpResponse("Checkpoint or eligibility changed. Reload collection health.", status=409)
+        cursor = job.cursor_json
+        changes.update(review_key=review.key, window=review.window, original_run=review.receipt,
+                       previously_blocked=bool(cursor.get("blocked")),
+                       previously_pending="resume_bundled_instagram" in cursor)
+        cursor["resume_bundled_instagram"] = cursor["continuation"]["identity"]
+        cursor["expired_instagram_review"] = str(event_id)
+        cursor.pop("blocked", None)
+        cursor.pop("retry_count", None)
+        job.next_run_at = now
+        fields.extend(["next_run_at","cursor_json"])
     elif task in {"retry", "resume_instagram"}:
+        if expired_window(job, timezone.now()):
+            return HttpResponse("Expired Instagram progress requires separate review.", status=409)
         run = SyncRun.objects.filter(sync_job=job).order_by("-created_at","-pk").first()
         if (job.cursor_json.get("provider_paused") or not job.enabled or not run or run.status!="failed" or
                 (job.lease_until and job.lease_until>timezone.now())):
@@ -160,7 +189,7 @@ def action(request, job_id):
         return HttpResponseBadRequest()
     changes["enabled"] = job.enabled
     job.save(update_fields=fields)
-    AuditEvent.objects.create(organization=artist.organization,user=request.user,
+    AuditEvent.objects.create(pk=event_id,organization=artist.organization,user=request.user,
         action="collection."+task,target_label=str(job.pk),change_json=changes)
     messages.success(request,"Collection settings updated. Pending work runs on the next eligible cycle.")
     return redirect("portal:collection-operations")
